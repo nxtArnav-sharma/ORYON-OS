@@ -1,4 +1,7 @@
 import io
+import gzip
+import base64
+import importlib.util
 import os
 import subprocess
 import sys
@@ -29,7 +32,28 @@ class TestManager(unittest.TestCase):
         self.w = core.path(self.name) / "game/world"
         self.w.mkdir()
         self.level = self.w / "level.dat"
-        self.level.write_bytes(b"old")
+        self.old = gzip.compress(bytes.fromhex("0a00000a0004446174610000"))
+        self.level.write_bytes(self.old)
+
+    @unittest.skipUnless(importlib.util.find_spec("rarfile"), "Debian RAR support")
+    def test_rar(self):
+        # Synthetic RAR5 archive containing level.dat and a compressed text file.
+        f = self.dir / "world.rar"
+        f.write_bytes(
+            base64.b64decode(
+                "UmFyIRoHAQDz4YLrCwEFBwAGAQGAgIAAHT438hkCAqAABKAAIPJdN9qAAAAJbGV2ZWwuZGF0H4sIAAAAAAAC/+NiYOBiYHFJLElkYAAA2ABQbQwAAADRBqadGgICp4AABIDwACBagdO4gAMACHRlc3QudHh0xrgkIwMvsz9pQdUUL//OTSYz67yd+0opUyplTKmVMqZUyplTKmUsHXdWUQMFBAA="
+            )
+        )
+        worlds.restore(self.name, f)
+        self.assertEqual((self.w / "test.txt").read_bytes(), b"fixture" * 2048)
+
+    def test_bad_metadata(self):
+        f = self.dir / "broken.zip"
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("level.dat", b"not a world")
+        with self.assertRaises(gzip.BadGzipFile):
+            worlds.restore(self.name, f)
+        self.assertEqual(self.level.read_bytes(), self.old)
 
     def test_catalog(self):
         self.assertEqual(len(set(core.TYPES)), 11)
@@ -43,7 +67,7 @@ class TestManager(unittest.TestCase):
         f = worlds.backup(self.name)
         self.level.write_bytes(b"new")
         safety = worlds.restore(self.name, f)
-        self.assertEqual(self.level.read_bytes(), b"old")
+        self.assertEqual(self.level.read_bytes(), self.old)
         self.assertEqual(zipfile.ZipFile(safety).read("world/level.dat"), b"new")
 
     def test_tar(self):
@@ -52,7 +76,7 @@ class TestManager(unittest.TestCase):
             z.add(self.w, "nested/world")
         self.level.write_bytes(b"new")
         worlds.restore(self.name, f)
-        self.assertEqual(self.level.read_bytes(), b"old")
+        self.assertEqual(self.level.read_bytes(), self.old)
 
     def test_block(self):
         f = self.dir / "bad.zip"
@@ -62,7 +86,7 @@ class TestManager(unittest.TestCase):
                 z.writestr(entry, b"evil")
             with self.assertRaises(ValueError):
                 worlds.restore(self.name, f)
-            self.assertEqual(self.level.read_bytes(), b"old")
+            self.assertEqual(self.level.read_bytes(), self.old)
         self.state.return_value = "Running"
         with self.assertRaises(ValueError):
             worlds.backup(self.name)
@@ -108,7 +132,7 @@ class TestManager(unittest.TestCase):
             z.addfile(link)
         with self.assertRaises(ValueError):
             worlds.restore(self.name, f)
-        self.assertEqual(self.level.read_bytes(), b"old")
+        self.assertEqual(self.level.read_bytes(), self.old)
 
     def test_modern_loader(self):
         root = core.path(self.name)

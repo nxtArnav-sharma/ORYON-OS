@@ -1,5 +1,7 @@
 """Offline world snapshots and staged imports. Never extract executable server files."""
 
+import gzip
+import os
 import shutil
 import stat
 import tarfile
@@ -34,10 +36,23 @@ def _backup(name):
     partial = out.with_suffix(".partial")
     try:
         with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
-            for f in world.rglob("*"):
-                c.check(not f.is_symlink(), "World contains a link.")
-                if f.is_file():
+
+            def fail(err):
+                raise err
+
+            for base, dirs, files in os.walk(world, onerror=fail):
+                for entry in dirs + files:
+                    f = Path(base) / entry
+                    c.check(not f.is_symlink(), "World contains a link.")
+                    if f.is_dir():
+                        continue
+                    c.check(f.is_file(), "World contains a special file.")
                     z.write(f, f.relative_to(world.parent))
+        with zipfile.ZipFile(partial) as z:
+            c.check(
+                z.testzip() is None and "world/level.dat" in z.namelist(),
+                "Could not verify backup.",
+            )
         partial.replace(out)
     finally:
         partial.unlink(missing_ok=True)
@@ -52,7 +67,7 @@ def entries(source):
                     not stat.S_ISLNK(m.external_attr >> 16), "Archive contains a link."
                 )
                 if not m.is_dir():
-                    yield m.filename, m.file_size, lambda: z.open(m)
+                    yield m.filename, m.file_size, lambda m=m: z.open(m)
     elif str(source).lower().endswith(".rar"):
         import rarfile
 
@@ -62,13 +77,13 @@ def entries(source):
                     not m.is_symlink() and not m.file_redir, "Archive contains a link."
                 )
                 if m.is_file():
-                    yield m.filename, m.file_size, lambda: z.open(m)
+                    yield m.filename, m.file_size, lambda m=m: z.open(m)
     else:
         with tarfile.open(source, "r|*") as z:
             for m in z:
                 c.check(m.isdir() or m.isfile(), "Archive contains a special file.")
                 if m.isfile():
-                    yield m.name, m.size, lambda: z.extractfile(m)
+                    yield m.name, m.size, lambda m=m: z.extractfile(m)
 
 
 @c.exclusive
@@ -109,6 +124,14 @@ def restore(name, source):
             f for f in stage.rglob("level.dat") if f.is_file() and f.stat().st_size
         ]
         c.check(len(levels) == 1, "Expected a single world with a nonempty level.dat.")
+        with gzip.open(levels[0]) as level:
+            c.check(level.read(3) == b"\x0a\x00\x00", "Expected Java world NBT.")
+            # Read through the gzip trailer to catch CRC errors with bounded memory.
+            for _ in range(257):
+                if not level.read(65536):
+                    break
+            else:
+                raise ValueError("World metadata exceeds 16 MiB.")
         incoming = levels[0].parent
         previous = None
         if live.exists():
