@@ -1,17 +1,29 @@
 """Local single-owner storage. The GUI is optional and never owns the Java process."""
+
 import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
+from functools import wraps
 from pathlib import Path
 
-HOME = Path(os.environ.get("ORYON_HOME", Path.home()/".local/share/oryon"))
-SERVERS = HOME/"servers"
-BACKUPS = HOME/"backups"
-TYPES = ("Forge", "NeoForge", "Fabric", "Quilt", "CraftBukkit", "Spigot",
-         "Paper", "Purpur", "Folia", "Vanilla", "Snapshots")
+HOME = Path(os.environ.get("ORYON_HOME", Path.home() / ".local/share/oryon"))
+SERVERS = HOME / "servers"
+BACKUPS = HOME / "backups"
+TYPES = (
+    "Forge",
+    "NeoForge",
+    "Fabric",
+    "Quilt",
+    "CraftBukkit",
+    "Spigot",
+    "Paper",
+    "Purpur",
+    "Folia",
+    "Vanilla",
+    "Snapshots",
+)
 PROVIDERS = ("Modrinth", "CurseForge")
 
 
@@ -21,15 +33,17 @@ def check(ok, message):
 
 
 def path(name):
-    check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name),
-          "Use 1–48 letters, digits, hyphens or underscores.")
-    p = SERVERS/name
+    check(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name),
+        "Use 1–48 letters, digits, hyphens or underscores.",
+    )
+    p = SERVERS / name
     check(not p.is_symlink(), "Linked server directories are unsupported.")
     return p
 
 
 def config(name):
-    return json.loads((path(name)/"instance.json").read_text(encoding="utf8"))
+    return json.loads((path(name) / "instance.json").read_text(encoding="utf8"))
 
 
 def names():
@@ -44,15 +58,18 @@ def create(name, software, version, port, ram, jar=None):
     check(all(config(n)["port"] != port for n in names()), "Port already assigned.")
     p.mkdir(parents=True, mode=0o700)
     try:
-        game = p/"game"
+        game = p / "game"
         game.mkdir()
         if jar:
             check(Path(jar).suffix.lower() == ".jar", "Choose a trusted server JAR.")
-            shutil.copyfile(jar, game/"server.jar")
-        (game/"server.properties").write_text(
-            f"server-port={port}\nonline-mode=true\nlevel-name=world\nmotd={name}\n")
-        (p/"instance.json").write_text(json.dumps(dict(software=software, version=version,
-                                                       port=port, ram=ram)), encoding="utf8")
+            shutil.copyfile(jar, game / "server.jar")
+        (game / "server.properties").write_text(
+            f"server-port={port}\nonline-mode=true\nlevel-name=world\nmotd={name}\n"
+        )
+        (p / "instance.json").write_text(
+            json.dumps(dict(software=software, version=version, port=port, ram=ram)),
+            encoding="utf8",
+        )
     except Exception:
         shutil.rmtree(p)
         raise
@@ -66,50 +83,127 @@ def unit(name):
 def state(name):
     if os.name != "posix" or not shutil.which("systemctl"):
         return "Unavailable"
-    r = subprocess.run(["systemctl", "--user", "is-active", unit(name)],
-                       capture_output=True, text=True, timeout=4)
-    return {"active":"Running", "activating":"Starting", "deactivating":"Stopping",
-            "inactive":"Stopped", "failed":"Failed", "unknown":"Stopped"}.get(
-                r.stdout.strip(), "Unavailable")
+    r = subprocess.run(
+        ["systemctl", "--user", "is-active", unit(name)],
+        capture_output=True,
+        text=True,
+        timeout=4,
+    )
+    return {
+        "active": "Running",
+        "activating": "Starting",
+        "deactivating": "Stopping",
+        "inactive": "Stopped",
+        "failed": "Failed",
+        "unknown": "Stopped",
+    }.get(r.stdout.strip(), "Unavailable")
 
 
 def stopped(name):
-    check(state(name) in ("Stopped", "Failed"), "An idle Linux user service is required.")
+    check(
+        state(name) in ("Stopped", "Failed"), "An idle Linux user service is required."
+    )
 
 
+def exclusive(fn):
+    """Serialize starts, installs and restore operations across GUI and CLI."""
+
+    @wraps(fn)
+    def guarded(name, *args, **kwargs):
+        with (path(name) / ".lock").open("a") as lock:
+            if os.name == "posix":
+                import fcntl
+
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise ValueError(
+                        "Server already has an operation in progress."
+                    ) from exc
+            return fn(name, *args, **kwargs)
+
+    return guarded
+
+
+def launcher(name):
+    root = path(name)
+    if (root / "game/server.jar").is_file():
+        return ["-jar", "server.jar"]
+    if (root / "java-args").is_file():
+        arg = (root / "java-args").read_text().strip()
+        check(
+            re.fullmatch(
+                r"libraries/net/(minecraftforge/forge|neoforged/neoforge)/[\w.+-]+/unix_args.txt",
+                arg,
+            ),
+            "Unknown loader launch file.",
+        )
+        check((root / "game" / arg).is_file(), "Missing loader arguments.")
+        return ["@" + arg]
+    return []
+
+
+@exclusive
 def start(name):
     stopped(name)
-    game = path(name)/"game"
+    game = path(name) / "game"
     cfg = config(name)
-    check((game/"server.jar").is_file(), "Install an executable server.jar first.")
-    check((game/"eula.txt").is_file() and "eula=true" in (game/"eula.txt").read_text().splitlines(),
-          "Review and accept the Minecraft EULA first.")
-    fifo = path(name)/"stdin"
+    args = launcher(name)
+    check(args, "Install server software first.")
+    check(
+        (game / "eula.txt").is_file()
+        and "eula=true" in (game / "eula.txt").read_text().splitlines(),
+        "Review and accept the Minecraft EULA first.",
+    )
+    fifo = path(name) / "stdin"
     fifo.unlink(missing_ok=True)
     os.mkfifo(fifo, 0o600)
-    subprocess.run(["systemd-run", "--user", "--collect", "--unit="+unit(name),
-                    "--working-directory="+str(game), "-p", "TimeoutStopSec=120",
-                    "-p", "NoNewPrivileges=yes", "-p", "UMask=0077",
-                    "/bin/sh", "-c",
-                    'exec java -Xms256M -Xmx"$1"M -jar server.jar nogui <>../stdin >>../console.log 2>&1',
-                    "oryon", str(cfg["ram"])], check=True, timeout=10)
+    subprocess.run(
+        [
+            "systemd-run",
+            "--user",
+            "--collect",
+            "--unit=" + unit(name),
+            "--working-directory=" + str(game),
+            "-p",
+            "TimeoutStopSec=120",
+            "-p",
+            "NoNewPrivileges=yes",
+            "-p",
+            "UMask=0077",
+            "/bin/sh",
+            "-c",
+            'exec java "$@" nogui <>../stdin >>../console.log 2>&1',
+            "oryon",
+            "-Xms256M",
+            f"-Xmx{cfg['ram']}M",
+            *args,
+        ],
+        check=True,
+        timeout=10,
+    )
 
 
 def command(name, line):
     check(state(name) == "Running", "Server is not running.")
-    check(line.strip() and "\n" not in line and "\r" not in line and len(line.encode()) < 4096,
-          "Enter one short command.")
-    fd = os.open(path(name)/"stdin", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    check(
+        line.strip()
+        and "\n" not in line
+        and "\r" not in line
+        and len(line.encode()) < 4096,
+        "Enter one short command.",
+    )
+    fd = os.open(path(name) / "stdin", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
-        os.write(fd, (line+"\n").encode())
+        os.write(fd, (line + "\n").encode())
     finally:
         os.close(fd)
 
 
 def tail(name):
-    p = path(name)/"console.log"
+    p = path(name) / "console.log"
     if not p.is_file() or p.is_symlink():
         return ""
     with p.open("rb") as f:
-        f.seek(max(0, p.stat().st_size-32768))
+        f.seek(max(0, p.stat().st_size - 32768))
         return f.read().decode("utf8", errors="replace")
