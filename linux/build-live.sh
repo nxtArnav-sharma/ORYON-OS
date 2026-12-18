@@ -8,7 +8,7 @@ cd "$work"
 lb config --distribution trixie --architectures amd64 --binary-images iso-hybrid \
   --debian-installer none --apt-recommends false --memtest none \
   --archive-areas "main non-free-firmware" --firmware-chroot true \
-  --mirror-bootstrap https://deb.debian.org/debian/ --iso-volume ORYON
+  --mirror-bootstrap http://deb.debian.org/debian/ --iso-volume ORYON
 cp "$src/linux/packages" config/package-lists/oryon.list.chroot
 cat >>config/package-lists/oryon.list.chroot <<'EOF'
 live-boot
@@ -23,12 +23,12 @@ firmware-realtek
 labwc
 foot
 libgl1-mesa-dri
-mesa-vulkan-drivers
+libegl-mesa0
 libglx-mesa0
 dbus-x11
 xkb-data
 EOF
-mkdir -p config/includes.chroot/opt/oryon-src
+mkdir -p config/includes.chroot/opt/oryon-src config/hooks/live
 cp -r "$src"/{oryon,linux,LICENSE,NOTICE} config/includes.chroot/opt/oryon-src/
 cat >config/hooks/live/0100-oryon.hook.chroot <<'EOF'
 #!/bin/sh
@@ -41,3 +41,4 @@ EOF
 chmod +x config/hooks/live/0100-oryon.hook.chroot
 lb build
 sha256sum *.iso > SHA256SUMS
+

@@ -1,0 +1,23 @@
+name: Live image validation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build disposable amd64 image and inspect filesystem
+        run: |
+          sudo docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie-slim bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y live-build ca-certificates squashfs-tools
+            bash linux/build-live.sh
+            cd build/live.*
+            sha256sum --check SHA256SUMS
+            unsquashfs -ll binary/live/filesystem.squashfs | grep /opt/oryon/oryon/desktop.py
+          '
