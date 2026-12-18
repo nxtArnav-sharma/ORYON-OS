@@ -8,7 +8,7 @@ jobs:
     container: debian:trixie-slim
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install in clean Debian
         run: sh linux/install.sh --packages
       - name: Check native manager and CLI
