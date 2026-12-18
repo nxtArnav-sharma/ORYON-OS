@@ -1,0 +1,10 @@
+Required Notice: Copyright 2026 Arnav Sharma (nxtArnav-sharma). ORYON OS — https://github.com/nxtArnav-sharma/ORYON-OS
+
+Original ORYON software and scripts are licensed under PolyForm Noncommercial 1.0.0. See LICENSE.
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+Brand policy
+No trademark license is granted. Do not present a fork as an official ORYON OS release, use the ORYON logo to brand another product, or imply endorsement. Use a distinct name for modified distributions and preserve the Required Notice. Truthful attribution is welcome. ORYON artwork, brand assets and sound recordings are reserved to their respective owners, except for personal use with ORYON OS.
+
+Third-party components
+These terms do not replace the licenses of Linux, Debian, Qt, PySide6, or other independent packages. Debian package notices are available in /usr/share/doc/<package>/copyright. Qt and PySide6 are dynamically loaded from the system and may be replaced and debugged under their own licenses. Minecraft server software is not included. Minecraft is a trademark of Mojang and Microsoft. This is an independent project, not an official Minecraft product.

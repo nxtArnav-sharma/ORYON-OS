@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.jar
+*.iso
+*.zip
+*.wav
+*.mp4
+*.raw
+Oryon-motion/
+ORYON-UI/
+build/
+*.log
+*.key
+*.pem
+.local/

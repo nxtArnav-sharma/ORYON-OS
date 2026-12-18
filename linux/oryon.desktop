@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ORYON Server Manager
+Exec=/usr/local/bin/oryon gui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;

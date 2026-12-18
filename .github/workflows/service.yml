@@ -1,0 +1,28 @@
+name: Linux lifecycle
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise systemd and Java without Minecraft binaries
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          export ORYON_HOME="$RUNNER_TEMP/oryon test"
+          systemctl --user status --no-pager || true
+          javac -d "$RUNNER_TEMP" tests/Echo.java
+          jar --create --file "$RUNNER_TEMP/echo.jar" --main-class Echo -C "$RUNNER_TEMP" Echo.class
+          python3 -m oryon create Sky Vanilla 1.21.4 --jar "$RUNNER_TEMP/echo.jar"
+          cd "$GITHUB_WORKSPACE"
+          echo 'eula=true' > "$ORYON_HOME/servers/Sky/game/eula.txt"
+          python3 -m oryon start Sky
+          sleep 2
+          python3 -m oryon command Sky hello
+          python3 -m oryon stop Sky
+          sleep 2
+          python3 -m oryon logs Sky | grep hello
+          python3 -m oryon list | grep Stopped

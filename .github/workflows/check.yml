@@ -1,0 +1,21 @@
+name: Debian checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install in clean Debian
+        run: sh linux/install.sh --packages
+      - name: Check native manager and CLI
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python3 -m unittest discover -v -s tests
+          oryon list
+          bash -n linux/build-live.sh
+          python3 -c "from oryon.desktop import smoke; smoke()"
