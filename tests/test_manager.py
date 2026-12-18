@@ -35,7 +35,7 @@ class TestManager(unittest.TestCase):
         self.old = gzip.compress(bytes.fromhex("0a00000a0004446174610000"))
         self.level.write_bytes(self.old)
 
-    @unittest.skipUnless(importlib.util.find_spec("rarfile"), "Debian RAR support")
+    @unittest.skipUnless(importlib.util.find_spec("libarchive"), "Debian RAR support")
     def test_rar(self):
         # Synthetic RAR5 archive containing level.dat and a compressed text file.
         f = self.dir / "world.rar"
@@ -54,6 +54,15 @@ class TestManager(unittest.TestCase):
         with self.assertRaises(gzip.BadGzipFile):
             worlds.restore(self.name, f)
         self.assertEqual(self.level.read_bytes(), self.old)
+
+    def test_options(self):
+        core.save_options(self.name, {"gamemode": "creative", "max-players": "8"})
+        self.assertEqual(core.options(self.name)["gamemode"], "creative")
+        self.assertIn(
+            "online-mode=true", (self.w.parent / "server.properties").read_text()
+        )
+        with self.assertRaises(ValueError):
+            core.save_options(self.name, {"max-players": "0"})
 
     def test_catalog(self):
         self.assertEqual(len(set(core.TYPES)), 11)

@@ -69,15 +69,30 @@ def entries(source):
                 if not m.is_dir():
                     yield m.filename, m.file_size, lambda m=m: z.open(m)
     elif str(source).lower().endswith(".rar"):
-        import rarfile
+        import libarchive
+        from contextlib import nullcontext
 
-        with rarfile.RarFile(source) as z:
-            for m in z.infolist():
+        class Blocks:
+            def __init__(self, entry):
+                self.blocks = iter(entry.get_blocks())
+
+            def read(self, limit):
+                data = next(self.blocks, b"")
+                c.check(len(data) <= limit, "Invalid RAR entry size.")
+                return data
+
+        with libarchive.file_reader(str(source)) as archive:
+            for entry in archive:
                 c.check(
-                    not m.is_symlink() and not m.file_redir, "Archive contains a link."
+                    not entry.linkpath and (entry.isfile or entry.isdir),
+                    "Unsafe RAR member.",
                 )
-                if m.is_file():
-                    yield m.filename, m.file_size, lambda m=m: z.open(m)
+                if entry.isfile:
+                    yield (
+                        entry.pathname,
+                        entry.size,
+                        lambda e=entry: nullcontext(Blocks(e)),
+                    )
     else:
         with tarfile.open(source, "r|*") as z:
             for m in z:

@@ -211,6 +211,8 @@ class Window(QWidget):
             "Overview",
             "Server",
             "Console",
+            "Options",
+            "Players",
             "Worlds & backups",
             "Content",
             "Playit.gg",
@@ -571,6 +573,78 @@ class Window(QWidget):
                         "Open files",
                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(game))),
                     ),
+                )
+            )
+        elif key == "Options":
+            hint("Edits apply at the next start. Stop the server before saving.")
+            form = QFormLayout()
+            layout.addLayout(form)
+            values = c.options(n)
+            fields = {}
+            for k, spec in c.OPTIONS.items():
+                val = values.get(k, str(spec[0]))
+                if isinstance(spec[0], int):
+                    field = number(
+                        int(val) if val.isdecimal() else spec[0], spec[1], spec[2]
+                    )
+                else:
+                    field = combo(spec)
+                    field.setCurrentText(val)
+                form.addRow(k.replace("-", " ").capitalize(), field)
+                fields[k] = field
+
+            def save_options():
+                changes = {
+                    k: str(w.value()) if isinstance(w, QSpinBox) else w.currentText()
+                    for k, w in fields.items()
+                }
+                self.work(
+                    lambda: c.save_options(n, changes),
+                    lambda _: info("Server properties saved"),
+                )
+
+            layout.addWidget(btn("Save changes", save_options, "primary"))
+        elif key == "Players":
+            hint("Use a running Java server. Results appear in Console.")
+            player = QLineEdit()
+            player.setPlaceholderText("Player name")
+            action = combo(
+                [
+                    "whitelist add",
+                    "whitelist remove",
+                    "kick",
+                    "ban",
+                    "pardon",
+                    "op",
+                    "deop",
+                ]
+            )
+
+            def apply():
+                who, what = player.text(), action.currentText()
+                if confirm(f"Send {what} {who} to {n}?"):
+                    self.work(
+                        lambda: c.moderate(n, what, who),
+                        lambda _: self.showpage("Console"),
+                    )
+
+            layout.addLayout(row(player, action, btn("Apply", apply, "primary")))
+            layout.addLayout(
+                row(
+                    *[
+                        btn(
+                            s,
+                            lambda cmd=cmd: self.work(
+                                lambda: c.command(n, cmd),
+                                lambda _: self.showpage("Console"),
+                            ),
+                        )
+                        for s, cmd in [
+                            ("List online", "list"),
+                            ("Whitelist", "whitelist list"),
+                            ("Bans", "banlist"),
+                        ]
+                    ]
                 )
             )
         elif key == "Console":

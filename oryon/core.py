@@ -25,6 +25,41 @@ TYPES = (
     "Snapshots",
 )
 PROVIDERS = ("Modrinth", "CurseForge")
+OPTIONS = {
+    "gamemode": ("survival", "creative", "adventure", "spectator"),
+    "difficulty": ("easy", "normal", "hard", "peaceful"),
+    "max-players": (20, 1, 1000),
+    "view-distance": (10, 2, 32),
+    "simulation-distance": (10, 3, 32),
+    "white-list": ("false", "true"),
+    "allow-flight": ("false", "true"),
+    "spawn-protection": (16, 0, 1024),
+}
+
+
+def options(name):
+    fields = (
+        (path(name) / "game/server.properties")
+        .read_text(encoding="latin1")
+        .splitlines()
+    )
+    return {
+        k.strip(): v.strip()
+        for k, sep, v in (s.partition("=") for s in fields)
+        if sep and k.strip() in OPTIONS
+    }
+
+
+def moderate(name, action, player):
+    check(
+        action
+        in ("kick", "ban", "pardon", "op", "deop", "whitelist add", "whitelist remove"),
+        "Unknown action.",
+    )
+    check(
+        re.fullmatch(r"[A-Za-z0-9_]{1,16}", player), "Enter a valid Java player name."
+    )
+    command(name, action + " " + player)
 
 
 def check(ok, message):
@@ -123,6 +158,29 @@ def exclusive(fn):
             return fn(name, *args, **kwargs)
 
     return guarded
+
+
+@exclusive
+def save_options(name, changes):
+    stopped(name)
+    target = path(name) / "game/server.properties"
+    check(not target.is_symlink(), "Linked properties are unsupported.")
+    for key, value in changes.items():
+        spec = OPTIONS[key]
+        if isinstance(spec[0], int):
+            check(
+                value.isdecimal() and spec[1] <= int(value) <= spec[2],
+                "Invalid number.",
+            )
+        else:
+            check(value in spec, "Invalid option.")
+    lines = target.read_text(encoding="latin1").splitlines()
+    keep = [s for s in lines if s.partition("=")[0].strip() not in changes]
+    keep.extend(k + "=" + v for k, v in changes.items())
+    temp = target.with_suffix(".oryon-tmp")
+    with temp.open("x", encoding="latin1") as file:
+        file.write("\n".join(keep) + "\n")
+    temp.replace(target)
 
 
 def launcher(name):

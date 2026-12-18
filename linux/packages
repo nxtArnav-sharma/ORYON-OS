@@ -3,8 +3,7 @@ python3-pyside6.qtwidgets
 python3-keyring
 gnome-keyring
 python3-secretstorage
-python3-rarfile
-libarchive-tools
+python3-libarchive-c
 qt6-wayland
 libpam-systemd
 dbus-user-session
