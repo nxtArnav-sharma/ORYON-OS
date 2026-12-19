@@ -185,6 +185,8 @@ def save_options(name, changes):
 
 def launcher(name):
     root = path(name)
+    if (root / "game/quilt-server-launch.jar").is_file():
+        return ["-jar", "quilt-server-launch.jar"]
     if (root / "game/server.jar").is_file():
         return ["-jar", "server.jar"]
     if (root / "java-args").is_file():

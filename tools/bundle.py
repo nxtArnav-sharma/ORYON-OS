@@ -1,5 +1,12 @@
 """Package ORYON as a self-contained Python application, without bytecode or secrets."""
-import sys, zipfile, io, hashlib, mmap, shutil, re
+
+import hashlib
+import io
+import mmap
+import re
+import shutil
+import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,47 +18,58 @@ def package(live=False):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as out:
         if live:
-            out.writestr("medium",MARKER,zipfile.ZIP_STORED)
-        out.writestr("__main__.py","from oryon.__main__ import main\nmain()\n")
-        out.writestr("version",re.search(r'VERSION = "([^"]+)"',(ROOT/"oryon/__init__.py").read_text()).group(1))
-        for path in sorted((ROOT/"oryon").rglob("*")):
-            if path.is_file() and path.suffix in (".py",".svg",".png",".txt",".json"):
-                out.write(path,path.relative_to(ROOT).as_posix())
-        for file in ("NOTICE","LICENSE"):
-            out.write(ROOT/file,file)
+            out.writestr("medium", MARKER, zipfile.ZIP_STORED)
+        out.writestr("__main__.py", "from oryon.__main__ import main\nmain()\n")
+        out.writestr(
+            "version",
+            re.search(
+                r'VERSION = "([^"]+)"', (ROOT / "oryon/__init__.py").read_text()
+            ).group(1),
+        )
+        for path in sorted((ROOT / "oryon").rglob("*")):
+            if path.is_file() and path.suffix in (
+                ".py",
+                ".svg",
+                ".png",
+                ".txt",
+                ".json",
+            ):
+                out.write(path, path.relative_to(ROOT).as_posix())
+        for file in ("NOTICE", "LICENSE"):
+            out.write(ROOT / file, file)
     if not live:
         return stream.getvalue()
     # Fixed-length ZIP member for local preview rebuilds without remaking Debian.
-    with zipfile.ZipFile(stream,"a") as out:
-        space=CAPACITY-len(stream.getvalue())-76-2*len("padding")
+    with zipfile.ZipFile(stream, "a") as out:
+        space = CAPACITY - len(stream.getvalue()) - 76 - 2 * len("padding")
         if space < 0:
             raise ValueError("Desktop exceeds live image slot")
-        out.writestr("padding",bytes(space),zipfile.ZIP_STORED)
-    assert len(stream.getvalue())==CAPACITY
+        out.writestr("padding", bytes(space), zipfile.ZIP_STORED)
+    assert len(stream.getvalue()) == CAPACITY
     return stream.getvalue()
 
 
-def preview(src,dest):
+def preview(src, dest):
     """Update only the ORYON application on a copy of our own preview media."""
-    data=package(True)
-    if dest.exists() or src.resolve()==dest.resolve():
+    data = package(True)
+    if dest.exists() or src.resolve() == dest.resolve():
         raise FileExistsError(dest)
-    shutil.copyfile(src,dest)
-    with dest.open("r+b") as file, mmap.mmap(file.fileno(),0) as iso:
-        start=iso.find(MARKER)-data.index(MARKER)
-        assert start>0 and start%2048==0
-        original=iso[start:start+CAPACITY]
+    shutil.copyfile(src, dest)
+    with dest.open("r+b") as file, mmap.mmap(file.fileno(), 0) as iso:
+        start = iso.find(MARKER) - data.index(MARKER)
+        assert start > 0 and start % 2048 == 0
+        original = iso[start : start + CAPACITY]
         with zipfile.ZipFile(io.BytesIO(original)) as app:
-            assert app.read("medium")==MARKER and app.testzip() is None
-        digest=hashlib.sha256(original).hexdigest().encode()
-        pos=iso.find(digest+b"  ./oryon.pyz")
-        assert pos>=0
-        iso[start:start+CAPACITY]=data
-        iso[pos:pos+64]=hashlib.sha256(data).hexdigest().encode()
+            assert app.read("medium") == MARKER and app.testzip() is None
+        digest = hashlib.sha256(original).hexdigest().encode()
+        pos = iso.find(digest + b"  ./oryon.pyz")
+        assert pos >= 0
+        iso[start : start + CAPACITY] = data
+        iso[pos : pos + 64] = hashlib.sha256(data).hexdigest().encode()
 
 
-if __name__=="__main__":
-    if sys.argv[1]=="preview":
-        preview(Path(sys.argv[2]),Path(sys.argv[3]))
+if __name__ == "__main__":
+    if sys.argv[1] == "preview":
+        preview(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
-        Path(sys.argv[2]).write_bytes(package(sys.argv[1]=="live"))
+        Path(sys.argv[2]).write_bytes(package(sys.argv[1] == "live"))

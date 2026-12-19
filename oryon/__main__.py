@@ -8,7 +8,7 @@ from . import core, network, worlds
 def main():
     parser = argparse.ArgumentParser(prog="oryon")
     sub = parser.add_subparsers(dest="action")
-    for a in ("list", "updates", "gui"):
+    for a in ("list", "updates", "gui", "selftest"):
         sub.add_parser(a)
     for a in (
         "create",
@@ -34,6 +34,10 @@ def main():
             p.add_argument("archive")
     args = parser.parse_args()
     a = args.action
+    if a == "selftest":
+        from .desktop import smoke
+
+        return smoke()
     if not a or a == "gui":
         from .desktop import run
 

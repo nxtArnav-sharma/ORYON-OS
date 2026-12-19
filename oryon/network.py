@@ -4,11 +4,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import urllib.request as http
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 
 from . import VERSION
 from . import core as c
@@ -134,6 +135,9 @@ def loader_url(software, v):
 def install(name):
     cfg = c.config(name)
     c.check(not c.launcher(name), "A launcher is already installed.")
+    c.stopped(name)
+    if cfg["software"] in ("Quilt", "Spigot", "CraftBukkit"):
+        return build_server(name, cfg)
     if cfg["software"] in ("Forge", "NeoForge"):
         c.stopped(name)
         root = c.path(name)
@@ -191,12 +195,14 @@ def credential(provider, value=None):
         keyring.delete_password("oryon", provider)
 
 
-def search(name, query, provider):
+def search(name, query, provider, kind="Automatic"):
     cfg = c.config(name)
     loader = cfg["software"].lower()
     version = cfg["version"]
     if loader == "craftbukkit":
         loader = "bukkit"
+    if kind == "Datapacks":
+        loader = "datapack"
     c.check(
         loader not in ("vanilla", "snapshots"),
         "Choose a server with mod or plugin support.",
@@ -216,33 +222,66 @@ def search(name, query, provider):
     return [(i["title"], i["project_id"]) for i in get(url)["hits"]]
 
 
-@c.exclusive
-def mod(name, project):
-    cfg = c.config(name)
-    loader = cfg["software"].lower()
-    if loader == "craftbukkit":
-        loader = "bukkit"
-    query = urlencode(
-        dict(loaders=json.dumps([loader]), game_versions=json.dumps([cfg["version"]]))
-    )
-    items = get(MOD + "/project/" + quote(project, safe="") + "/version?" + query)
-    item = next((x for x in items if x["version_type"] == "release"), None)
-    c.check(item, "No matching stable release.")
+def build_server(name, cfg):
+    root = c.path(name).resolve()
+    kind = cfg["software"]
+    version = cfg["version"]
     c.check(
-        not any(d["dependency_type"] == "required" for d in item["dependencies"]),
-        "Required dependencies detected. Automatic resolution is pending.",
+        re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version), "Select a release version."
     )
-    file = next((f for f in item["files"] if f["primary"]), item["files"][0])
-    filename = file["filename"]
-    c.check(
-        re.fullmatch(r"[\w.+ -]+\.jar", filename)
-        and urlsplit(file["url"]).hostname == "cdn.modrinth.com",
-        "Only Modrinth-hosted JAR files are supported.",
-    )
-    folder = "mods" if loader in ("fabric", "forge", "neoforge", "quilt") else "plugins"
-    dest = c.path(name) / "game" / folder
-    c.check(not dest.is_symlink(), "Linked folders are unsupported.")
-    dest.mkdir(exist_ok=True)
-    c.stopped(name)
-    download(file["url"], dest / filename, "sha512", file["hashes"]["sha512"])
-    return filename
+    game = root / "game"
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        work = c.Path(folder)
+        tool = work / "installer.jar"
+        if kind == "Quilt":
+            installer = get("https://meta.quiltmc.org/v3/versions/installer")[0]
+            download(installer["url"], tool, "sha256", installer["hashes"]["sha256"])
+            args = ["install", "server", version, "--download-server"]
+        else:
+            c.check(
+                shutil.which("git") and shutil.which("javac"),
+                "BuildTools requires Git and a compatible JDK.",
+            )
+            c.check(
+                shutil.disk_usage(root).free > 3 * 1024**3,
+                "BuildTools needs 3 GiB of free staging space.",
+            )
+            download(
+                "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar",
+                tool,
+                "sha256",
+                "6b3bf3238be93f5fbb34312cf3451e749247689aa1936d705c4531b5533e5a5f",
+            )
+            args = ["--rev", version, "--compile", kind.upper(), "--nogui"]
+        with (root / "installer.log").open("w") as log:
+            result = subprocess.run(
+                ["java", "-jar", str(tool), *args],
+                cwd=work,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=3600,
+                check=False,
+            )
+        c.check(
+            result.returncode == 0,
+            "Installer failed. See " + str(root / "installer.log"),
+        )
+        if kind == "Quilt":
+            server = work / "server"
+            c.check(
+                (server / "quilt-server-launch.jar").is_file(),
+                "Missing Quilt launcher.",
+            )
+            files = sorted(
+                server.iterdir(), key=lambda f: f.name == "quilt-server-launch.jar"
+            )
+            c.check(
+                all(not (game / f.name).exists() for f in files),
+                "Conflicting Quilt files.",
+            )
+            for f in files:
+                f.rename(game / f.name)
+        else:
+            jar = work / (kind.lower() + "-" + version + ".jar")
+            c.check(jar.is_file(), "BuildTools produced no compatible server.")
+            jar.rename(game / "server.jar")

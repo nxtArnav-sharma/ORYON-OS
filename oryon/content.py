@@ -1,0 +1,177 @@
+"""Resolve a server-specific Modrinth installation before touching live files."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import zipfile
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
+from . import core as c
+from . import network as net
+
+
+def loader(name):
+    s = c.config(name)["software"].lower()
+    return {"craftbukkit": "bukkit"}.get(s, s)
+
+
+def plan(name, project, kind="Automatic"):
+    game = c.config(name)["version"]
+    modloader = loader(name)
+    if kind == "Datapacks":
+        modloader = "datapack"
+    folder = (
+        "world/datapacks"
+        if modloader == "datapack"
+        else (
+            "mods"
+            if modloader in ("forge", "neoforge", "fabric", "quilt")
+            else "plugins"
+        )
+    )
+    todo = {}
+    incompatible = set()
+
+    def add(pid, vid=None):
+        c.check(len(todo) < 64, "Too many dependencies.")
+        if pid in todo:
+            c.check(
+                not vid or todo[pid]["id"] == vid, "Conflicting dependency versions."
+            )
+            return
+        if vid:
+            item = net.get(net.MOD + "/version/" + vid)
+            pid = item["project_id"]
+        else:
+            params = urlencode(
+                {
+                    "loaders": json.dumps([modloader]),
+                    "game_versions": json.dumps([game]),
+                }
+            )
+            items = net.get(net.MOD + "/project/" + pid + "/version?" + params)
+            item = next((i for i in items if i["version_type"] == "release"), None)
+        c.check(
+            item
+            and item["project_id"] == pid
+            and game in item["game_versions"]
+            and modloader in item["loaders"],
+            "No compatible release for " + str(pid),
+        )
+        if pid in todo:
+            c.check(todo[pid]["id"] == item["id"], "Conflicting dependencies.")
+            return
+        details = net.get(net.MOD + "/project/" + pid)
+        c.check(
+            details["server_side"] != "unsupported", "Client only: " + details["title"]
+        )
+        f = next((f for f in item["files"] if f["primary"]), item["files"][0])
+        ext = "zip" if modloader == "datapack" else "jar"
+        c.check(
+            re.fullmatch(r"[\w.+() \[\]-]+\." + ext, f["filename"])
+            and urlsplit(f["url"]).hostname == "cdn.modrinth.com",
+            "Unsupported download.",
+        )
+        todo[pid] = {
+            "id": item["id"],
+            "name": details["title"],
+            "file": f,
+            "folder": folder,
+            "version": item["version_number"],
+        }
+        for dep in item["dependencies"]:
+            if dep["dependency_type"] == "incompatible":
+                incompatible.add(dep["project_id"])
+            elif dep["dependency_type"] == "required":
+                c.check(
+                    dep["project_id"] or dep["version_id"],
+                    "Manual dependency required.",
+                )
+                add(dep["project_id"], dep["version_id"])
+
+    add(project)
+    c.check(
+        not incompatible.intersection(set(todo) | set(installed(name))),
+        "An incompatible project is installed or required.",
+    )
+    return todo
+
+
+def installed(name):
+    db = c.path(name) / "modrinth.json"
+    return json.loads(db.read_text()) if db.exists() else {}
+
+
+def target(name, item):
+    parent = c.path(name) / "game"
+    folder = item["folder"]
+    c.check(folder in ("mods", "plugins", "world/datapacks"), "Invalid destination.")
+    for d in folder.split("/"):
+        parent = parent / d
+        c.check(not parent.is_symlink(), "Linked folder.")
+    file = item["file"]["filename"]
+    c.check(
+        Path(file).name == file and file.endswith((".jar", ".zip")), "Invalid filename."
+    )
+    return parent / file
+
+
+@c.exclusive
+def apply(name, items):
+    c.stopped(name)
+    root = c.path(name)
+    records = installed(name)
+    new = []
+    old = []
+    with tempfile.TemporaryDirectory(dir=root) as td:
+        for pid, item in items.items():
+            dest = target(name, item)
+            file = item["file"]
+            olditem = records.get(pid)
+            if olditem:
+                previous = target(name, olditem)
+                if previous.exists():
+                    c.check(not previous.is_symlink(), "Linked file.")
+                    with previous.open("rb") as stream:
+                        digest = hashlib.file_digest(stream, "sha512").hexdigest()
+                    c.check(
+                        digest == olditem["file"]["hashes"]["sha512"],
+                        "Existing file was modified.",
+                    )
+                    if digest == file["hashes"]["sha512"]:
+                        continue
+                    old.append(previous)
+            c.check(
+                not dest.is_symlink() and (not dest.exists() or dest in old),
+                "Filename already in use.",
+            )
+            tmp = Path(td) / file["filename"]
+            net.download(file["url"], tmp, "sha512", file["hashes"]["sha512"])
+            c.check(zipfile.is_zipfile(tmp), "Invalid content archive.")
+            new.append((tmp, dest))
+            records[pid] = item
+        c.stopped(name)
+        moved = []
+        added = []
+        try:
+            for i, f in enumerate(old):
+                backup = Path(td) / str(i)
+                f.rename(backup)
+                moved.append((backup, f))
+            for src, dst in new:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.link(src, dst)
+                added.append(dst)
+            db = Path(td) / "index.json"
+            db.write_text(json.dumps(records))
+            db.replace(root / "modrinth.json")
+        except Exception:
+            for dst in added:
+                dst.unlink(missing_ok=True)
+            for src, dst in moved:
+                src.rename(dst)
+            raise
+    return len(new)

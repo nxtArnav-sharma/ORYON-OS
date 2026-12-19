@@ -69,8 +69,9 @@ def entries(source):
                 if not m.is_dir():
                     yield m.filename, m.file_size, lambda m=m: z.open(m)
     elif str(source).lower().endswith(".rar"):
-        import libarchive
         from contextlib import nullcontext
+
+        import libarchive
 
         class Blocks:
             def __init__(self, entry):

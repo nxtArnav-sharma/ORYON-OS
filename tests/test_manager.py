@@ -1,7 +1,7 @@
-import io
-import gzip
 import base64
+import gzip
 import importlib.util
+import io
 import os
 import subprocess
 import sys
