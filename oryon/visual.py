@@ -341,7 +341,7 @@ class Monitor(QWidget):
         self.sample()
 
     def sample(self):
-        if self.isHidden() and self.metrics[-1].history:
+        if not self.isVisible() and self.metrics[-1].history:
             return
         now = cpu()
         if now and self.before and now[0] > self.before[0]:

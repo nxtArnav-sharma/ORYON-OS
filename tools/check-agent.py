@@ -1,4 +1,5 @@
 """Run only on a disposable Linux runner. Do not link any Playit account."""
+
 import time
 
 from oryon import playit
@@ -11,7 +12,7 @@ try:
     for _ in range(50):
         if playit.SOCKET.is_socket():
             break
-        time.sleep(.2)
+        time.sleep(0.2)
     assert playit.SOCKET.is_socket(), "Agent socket missing"
     assert playit.status() == ("active", False)
     playit.ctl("restart")

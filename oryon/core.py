@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from functools import wraps
 from pathlib import Path
 
@@ -205,6 +206,24 @@ def launcher(name):
 
 @exclusive
 def start(name):
+    _start(name)
+
+
+@exclusive
+def restart(name):
+    command(name, "stop")
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if state(name) == "Stopped":
+            _start(name)
+            return
+        time.sleep(0.5)
+    raise RuntimeError(
+        "Shutdown did not complete cleanly. Check Console before starting again."
+    )
+
+
+def _start(name):
     stopped(name)
     game = path(name) / "game"
     cfg = config(name)

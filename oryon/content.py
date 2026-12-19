@@ -41,7 +41,7 @@ def plan(name, project, kind="Automatic"):
             c.check(
                 not vid or todo[pid]["id"] == vid, "Conflicting dependency versions."
             )
-            return
+            return pid
         if vid:
             item = net.get(net.MOD + "/version/" + vid)
             pid = item["project_id"]
@@ -63,7 +63,7 @@ def plan(name, project, kind="Automatic"):
         )
         if pid in todo:
             c.check(todo[pid]["id"] == item["id"], "Conflicting dependencies.")
-            return
+            return pid
         details = net.get(net.MOD + "/project/" + pid)
         c.check(
             details["server_side"] != "unsupported", "Client only: " + details["title"]
@@ -81,6 +81,7 @@ def plan(name, project, kind="Automatic"):
             "file": f,
             "folder": folder,
             "version": item["version_number"],
+            "requires": [],
         }
         for dep in item["dependencies"]:
             if dep["dependency_type"] == "incompatible":
@@ -90,7 +91,8 @@ def plan(name, project, kind="Automatic"):
                     dep["project_id"] or dep["version_id"],
                     "Manual dependency required.",
                 )
-                add(dep["project_id"], dep["version_id"])
+                todo[pid]["requires"].append(add(dep["project_id"], dep["version_id"]))
+        return pid
 
     add(project)
     c.check(
@@ -120,6 +122,37 @@ def target(name, item):
 
 
 @c.exclusive
+def remove(name, pid):
+    """Remove a managed file only if it still matches the last verified download."""
+    c.stopped(name)
+    records = installed(name)
+    item = records.pop(pid)
+    dependents = [v["name"] for v in records.values() if pid in v.get("requires", [])]
+    c.check(not dependents, "Required by " + ", ".join(dependents))
+    path = target(name, item)
+    c.check(not path.is_symlink(), "Linked file.")
+    if path.exists():
+        with path.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha512").hexdigest()
+        c.check(
+            digest == item["file"]["hashes"]["sha512"], "Existing file was modified."
+        )
+    root = c.path(name)
+    with tempfile.TemporaryDirectory(dir=root) as td:
+        db = Path(td) / "index.json"
+        db.write_text(json.dumps(records))
+        backup = Path(td) / "original"
+        if path.exists():
+            path.rename(backup)
+        try:
+            db.replace(root / "modrinth.json")
+        except Exception:
+            if backup.exists():
+                backup.rename(path)
+            raise
+
+
+@c.exclusive
 def apply(name, items):
     c.stopped(name)
     root = c.path(name)
@@ -142,6 +175,7 @@ def apply(name, items):
                         "Existing file was modified.",
                     )
                     if digest == file["hashes"]["sha512"]:
+                        records[pid] = item
                         continue
                     old.append(previous)
             c.check(

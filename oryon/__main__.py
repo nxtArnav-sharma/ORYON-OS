@@ -14,6 +14,7 @@ def main():
         "create",
         "install",
         "start",
+        "restart",
         "stop",
         "logs",
         "command",
@@ -56,6 +57,8 @@ def main():
         network.install(n)
     elif a == "start":
         core.start(n)
+    elif a == "restart":
+        core.restart(n)
     elif a == "stop":
         core.command(n, "stop")
     elif a == "logs":

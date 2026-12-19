@@ -59,6 +59,7 @@ class Shell(QWidget):
         self.start_drag = None
         self.nav = {}
         self.wall = QPixmap()
+        self.wall_size = QSize()
         self.window, outer = frame("window", True, 0, 0)
         self.window.setParent(self)
         shadow(self.window)
@@ -252,7 +253,8 @@ class Shell(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        if self.wall.size() != self.size():
+        if self.wall_size != self.size():
+            self.wall_size = self.size()
             self.wall = pix("lake.png").scaled(
                 self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
             )
@@ -352,8 +354,8 @@ class Shell(QWidget):
             )
         subprocess.Popen(cmd, start_new_session=True)
 
-    def files(self):
-        p = c.path(self.current) / "game" if self.current else c.HOME
+    def files(self, folder=None):
+        p = folder or (c.path(self.current) / "game" if self.current else c.HOME)
         p.mkdir(parents=True, exist_ok=True)
         if shutil.which("pcmanfm-qt"):
             self.spawn("pcmanfm-qt", str(p))

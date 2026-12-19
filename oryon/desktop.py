@@ -1,6 +1,7 @@
 """Native widgets, loaded only for interactive desktop sessions."""
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -176,7 +177,7 @@ class Window(Shell):
             e.accept()
 
     def work(self, fn, success=None):
-        if self.job and self.job.isRunning():
+        if self.job is not None:
             return
         self.setEnabled(False)
         self.caption.setText("Working…")
@@ -218,18 +219,24 @@ class Window(Shell):
 
     def new(self):
         d = QDialog(self)
+        d.finished.connect(d.deleteLater)
         d.setWindowTitle("New Java server")
         d.setMinimumWidth(520)
         f = QFormLayout(d)
-        f.setSpacing(13)
-        f.addRow(Landscape(height=93))
+        compact = self.height() < 690
+        f.setSpacing(8 if compact else 13)
+        f.addRow(Landscape(height=62 if compact else 105))
         name = QLineEdit()
+        name.setPlaceholderText("My-Survival")
         software = combo(c.TYPES)
         software.setMaxVisibleItems(11)
         software.setCurrentText("Vanilla")
         version = QLineEdit("1.21.4")
         ram = number(2048, 512, 65536)
-        port = number(25565 + len(c.names()), 1024, 65535)
+        used = {c.config(n)["port"] for n in c.names()}
+        port = number(
+            next((p for p in range(25565, 65536) if p not in used), 25565), 1024, 65535
+        )
         jar = QLineEdit()
         for title, w in zip(
             ["Name", "Software", "Game version", "Memory (MiB)", "Port"],
@@ -250,18 +257,55 @@ class Window(Shell):
                 ),
             ),
         )
-        f.addRow(
-            label(
-                "Install after creation runs the selected vendor downloader or installer. Spigot builds can take several minutes.",
-                "hint",
-            )
-        )
+        guidance = label("", "hint")
+        f.addRow(guidance)
         auto = QCheckBox("Install server software after creation")
         auto.setChecked(True)
         f.addRow(auto)
-        f.addRow(
-            row(btn("Cancel", d.reject), btn("Create profile", d.accept, "primary"))
-        )
+        create_button = btn("Create server", d.accept, "primary")
+        create_button.setDefault(True)
+        f.addRow(row(btn("Cancel", d.reject), create_button))
+
+        def validate():
+            kind = software.currentText()
+            auto.setEnabled(not jar.text())
+            download = auto.isEnabled() and auto.isChecked()
+            create_button.setText("Create and install" if download else "Create server")
+            error = ""
+            if name.text() and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name.text()
+            ):
+                error = "Use letters, numbers, underscores or hyphens. Start with a letter or number."
+            elif name.text() in c.names():
+                error = "A server already uses this name."
+            elif port.value() in used:
+                error = "This port belongs to another server."
+            elif not re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", version.text()):
+                error = "Enter a valid Minecraft version."
+            elif (
+                download
+                and kind == "Snapshots"
+                and re.fullmatch(r"[0-9.]+", version.text())
+            ):
+                error = "Enter a snapshot ID instead of a release number."
+            guide = "Java 21 included. Choose a compatible game version."
+            if jar.text():
+                guide = "The custom JAR replaces automatic installation. Only use trusted files."
+            elif download and kind in ("Spigot", "CraftBukkit"):
+                guide = "BuildTools will compile locally. Allow at least 3 GiB of free storage and several minutes."
+            elif download and kind in ("Forge", "NeoForge", "Quilt"):
+                guide = "The official installer will run with your account permissions."
+            guidance.setText(error or guide)
+            guidance.setStyleSheet("color:#ff9a9f" if error else "")
+            create_button.setEnabled(bool(name.text()) and not error)
+
+        for entry in (name, version, jar):
+            entry.textChanged.connect(validate)
+        software.currentTextChanged.connect(validate)
+        auto.toggled.connect(validate)
+        port.valueChanged.connect(validate)
+        validate()
+        name.setFocus()
         if d.exec():
             args = (
                 name.text(),
@@ -289,6 +333,10 @@ class Window(Shell):
             self.work(provision, created)
 
     def refresh(self):
+        if not self.window.isVisible() or not self.isEnabled():
+            return
+        if self.view == "Server" and self.current:
+            self.sync_controls()
         if (
             self.view == "Console"
             and self.isEnabled()
@@ -362,13 +410,32 @@ class Window(Shell):
 
     def content_view(self, layout, n):
         source = combo(["Mods & plugins", "Datapacks"])
+        if c.config(n)["software"] in ("Vanilla", "Snapshots"):
+            source.setCurrentIndex(1)
         query = QLineEdit()
         query.setPlaceholderText("Search compatible Modrinth projects")
         results = QListWidget()
         results.setMinimumHeight(158)
         results.items = []
         mode = combo(["Discover", "Installed"])
-        status = label("Choose a project to review its files and dependencies.", "hint")
+        status = label("Search Modrinth to find compatible releases.", "hint")
+
+        def remove():
+            if results.currentRow() < 0:
+                return
+            title, pid = results.items[results.currentRow()]
+            if (
+                QMessageBox.question(
+                    self,
+                    "Remove from " + n,
+                    "Remove " + title + "? Back up your world before removing content.",
+                )
+                == QMessageBox.Yes
+            ):
+                self.work(lambda: content.remove(n, pid), lambda _: search())
+
+        remove_button = btn("Remove", remove)
+        remove_button.hide()
 
         def display(rows):
             results.clear()
@@ -377,6 +444,8 @@ class Window(Shell):
             status.setText(
                 f"{len(rows)} results   ·   Modrinth   ·   " + c.config(n)["version"]
             )
+            if rows:
+                results.setCurrentRow(0)
 
         def search():
             if mode.currentIndex():
@@ -428,12 +497,17 @@ class Window(Shell):
 
         def reset():
             results.clear()
+            remove_button.setVisible(bool(mode.currentIndex()))
+            source.setVisible(not mode.currentIndex())
+            query.setVisible(not mode.currentIndex())
+            status.setText("Search Modrinth to find compatible releases.")
             if mode.currentIndex():
                 search()
 
         query.returnPressed.connect(search)
         mode.currentIndexChanged.connect(reset)
         source.currentIndexChanged.connect(reset)
+        results.itemDoubleClicked.connect(lambda _: install())
         layout.addLayout(row(mode, source, query, btn("Search", search)))
         layout.addWidget(results, 1)
         layout.addWidget(status)
@@ -451,6 +525,7 @@ class Window(Shell):
                     ),
                 ),
                 None,
+                remove_button,
                 btn("Review install or update", install, "primary"),
             )
         )
@@ -738,7 +813,7 @@ class Window(Shell):
             )
             layout.addLayout(
                 row(
-                    btn("World files", self.files),
+                    btn("World files", lambda: self.files(game / "world")),
                     btn(
                         "Import or back up", lambda: self.showpage("Backups"), "primary"
                     ),
@@ -772,11 +847,24 @@ class Window(Shell):
             cfg = c.config(n)
             game = c.path(n) / "game"
             layout.addWidget(Landscape(c.names().index(n) % 2, 104))
-            layout.addWidget(label(n + "    /    " + c.state(n), "brand"))
+            service = label("", "section")
+            layout.addLayout(
+                row(
+                    service,
+                    None,
+                    btn(
+                        "Copy address",
+                        lambda: QApplication.clipboard().setText(
+                            f"127.0.0.1:{cfg['port']}"
+                        ),
+                    ),
+                )
+            )
             hint(
                 f"{cfg['software']}  {cfg['version']}     ·     Port {cfg['port']}     ·     {cfg['ram']} MiB max heap"
             )
-            if not c.launcher(n):
+            installed = bool(c.launcher(n))
+            if not installed:
 
                 def install_server():
                     if cfg["software"] in (
@@ -799,10 +887,10 @@ class Window(Shell):
                 if confirm("Have you read and do you agree to the Minecraft EULA?"):
                     self.work(lambda: (game / "eula.txt").write_text("eula=true\n"))
 
-            if (
-                not (game / "eula.txt").exists()
-                or "eula=true" not in (game / "eula.txt").read_text().splitlines()
-            ):
+            accepted = (game / "eula.txt").is_file() and "eula=true" in (
+                game / "eula.txt"
+            ).read_text().splitlines()
+            if not accepted:
                 layout.addLayout(
                     row(
                         btn(
@@ -812,10 +900,37 @@ class Window(Shell):
                         btn("Accept EULA", agree),
                     )
                 )
+            start = btn("Start", lambda: self.work(lambda: c.start(n)), "primary")
+            stop = btn("Stop", lambda: self.work(lambda: c.command(n, "stop")))
+            restart = btn(
+                "Restart",
+                lambda: (
+                    self.work(lambda: c.restart(n))
+                    if confirm("Save the world, disconnect players and restart?")
+                    else None
+                ),
+            )
+
+            def sync_controls():
+                state = c.state(n)
+                service.setText("●   " + state)
+                service.setStyleSheet(
+                    "color:"
+                    + {"Running": "#60efaf", "Failed": "#ff9096"}.get(state, "#bec8e2")
+                )
+                start.setEnabled(
+                    installed and accepted and state in ("Stopped", "Failed")
+                )
+                stop.setEnabled(state == "Running")
+                restart.setEnabled(state == "Running" and installed and accepted)
+
+            self.sync_controls = sync_controls
+            sync_controls()
             layout.addLayout(
                 row(
-                    btn("Start", lambda: self.work(lambda: c.start(n)), "primary"),
-                    btn("Stop", lambda: self.work(lambda: c.command(n, "stop"))),
+                    start,
+                    stop,
+                    restart,
                     btn("Console", lambda: self.showpage("Console")),
                     btn(
                         "Open files",
@@ -935,6 +1050,9 @@ class Window(Shell):
                 )
             )
             hint(str(c.BACKUPS / n))
+            layout.addWidget(
+                btn("Open backup folder", lambda: self.files(c.BACKUPS / n))
+            )
             for f in sorted((c.BACKUPS / n).glob("*.zip"), reverse=True)[:8]:
                 layout.addWidget(label(f.name))
 
