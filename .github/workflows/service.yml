@@ -1,5 +1,5 @@
 name: Linux lifecycle
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -26,3 +26,9 @@ jobs:
           sleep 2
           python3 -m oryon logs Sky | grep hello
           python3 -m oryon list | grep Stopped
+      - name: Verify optional Playit service without an account
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[test-playit]'))
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          PYTHONPATH=. python3 tools/check-agent.py
