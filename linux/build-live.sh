@@ -6,7 +6,7 @@ mkdir -p "$src/build"
 work=$(mktemp -d "$src/build/live.XXXXXXXX")
 cd "$work"
 lb config --distribution trixie --architectures amd64 --binary-images iso-hybrid \
-  --debian-installer none --apt-recommends false --memtest none \
+  --debian-installer live --debian-installer-gui true --apt-recommends false --memtest none \
   --bootappend-live "boot=live components quiet splash" \
   --archive-areas "main non-free-firmware" --firmware-chroot true \
   --mirror-bootstrap http://deb.debian.org/debian/ --iso-volume ORYON
@@ -21,6 +21,19 @@ wpasupplicant
 firmware-iwlwifi
 firmware-realtek
 labwc
+brightnessctl
+wdisplays
+wlr-randr
+swaylock
+grim
+mako-notifier
+smartmontools
+rfkill
+unzip
+7zip
+ethtool
+libpam-gnome-keyring
+python3-venv
 libqt6waylandclient6
 qt6-wayland
 libgl1
@@ -51,10 +64,9 @@ cat >> /etc/skel/.profile <<'LOGIN'
 if [ "$(tty)" = /dev/tty1 ]; then
     export WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu
     export XDG_SESSION_TYPE=wayland
-    labwc 2>"$HOME/oryon-session.log"
+    exec labwc 2>"$HOME/oryon-session.log"
 fi
 LOGIN
-id user >/dev/null 2>&1 || useradd -m -U -s /bin/bash -G audio,video user
 EOF
 chmod +x config/hooks/live/0100-oryon.hook.chroot
 lb build

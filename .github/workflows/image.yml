@@ -28,6 +28,9 @@ jobs:
             chmod 755 . ..
             chmod 644 *.iso SHA256SUMS
             unsquashfs -ll binary/live/filesystem.squashfs | grep /opt/oryon/oryon/desktop.py
+            test -n "$(find binary -iname '*vmlinuz*' ! -path 'binary/live/*' -print -quit)"
+            test -n "$(find binary -iname 'bootx64.efi' -print -quit)"
+            ! unsquashfs -cat binary/live/filesystem.squashfs etc/passwd | grep -q '^user:'
           '
       - name: Seal preview for the local test machine
         if: inputs.certificate != ''
