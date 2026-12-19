@@ -27,6 +27,12 @@ libegl-mesa0
 libglx-mesa0
 dbus-x11
 xkb-data
+libinput10
+libpam-systemd
+dbus-user-session
+libseat1
+libqt6svg6
+qt6-qpa-plugins
 EOF
 mkdir -p config/includes.chroot/opt/oryon-src config/hooks/live
 cp -r "$src"/{oryon,linux,LICENSE,NOTICE} config/includes.chroot/opt/oryon-src/
@@ -36,7 +42,13 @@ set -eu
 sh /opt/oryon-src/linux/install.sh --image
 mkdir -p /etc/skel/.config/labwc
 echo '/usr/local/bin/oryon gui &' > /etc/skel/.config/labwc/autostart
-echo 'if [ "$(tty)" = /dev/tty1 ]; then exec labwc; fi' >> /etc/skel/.profile
+cat >> /etc/skel/.profile <<'LOGIN'
+if [ "$(tty)" = /dev/tty1 ]; then
+    export WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland
+    export XDG_SESSION_TYPE=wayland
+    labwc 2>"$HOME/oryon-session.log"
+fi
+LOGIN
 EOF
 chmod +x config/hooks/live/0100-oryon.hook.chroot
 lb build

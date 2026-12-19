@@ -1,5 +1,11 @@
 name: Live image validation
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      certificate:
+        description: Optional base64 public X.509 certificate for private VM testing
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -21,3 +27,21 @@ jobs:
             sha256sum --check SHA256SUMS
             unsquashfs -ll binary/live/filesystem.squashfs | grep /opt/oryon/oryon/desktop.py
           '
+      - name: Seal preview for the local test machine
+        if: inputs.certificate != ''
+        env:
+          CERTIFICATE: ${{ inputs.certificate }}
+        run: |
+          printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/recipient.crt"
+          cd build/live.*
+          openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in live-image-amd64.hybrid.iso -out ../preview.cms "$RUNNER_TEMP/recipient.crt"
+          cp SHA256SUMS ../SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.certificate != ''
+        with:
+          name: oryon-vm
+          retention-days: 1
+          compression-level: 0
+          path: |
+            build/preview.cms
+            build/SHA256SUMS
