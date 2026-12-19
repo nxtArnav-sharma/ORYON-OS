@@ -25,6 +25,8 @@ jobs:
             bash linux/build-live.sh
             cd build/live.*
             sha256sum --check SHA256SUMS
+            chmod 755 . ..
+            chmod 644 *.iso SHA256SUMS
             unsquashfs -ll binary/live/filesystem.squashfs | grep /opt/oryon/oryon/desktop.py
           '
       - name: Seal preview for the local test machine
@@ -33,6 +35,9 @@ jobs:
           CERTIFICATE: ${{ inputs.certificate }}
         run: |
           printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/recipient.crt"
+
+          sudo chmod 755 build/live.*
+          sudo chown "$(id -u):$(id -g)" build
           cd build/live.*
           openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in live-image-amd64.hybrid.iso -out ../preview.cms "$RUNNER_TEMP/recipient.crt"
           cp SHA256SUMS ../SHA256SUMS
