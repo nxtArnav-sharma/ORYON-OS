@@ -61,14 +61,8 @@ LOGIN
 id user >/dev/null 2>&1 || useradd -m -U -s /bin/bash -G audio,video user
 EOF
 chmod +x config/hooks/live/0100-oryon.hook.chroot
-mkdir -p config/hooks/live
-cat >config/hooks/live/0990-menu.hook.binary <<'EOF'
-#!/bin/sh
-set -eu
-if [ -f binary/isolinux/isolinux.cfg ]; then sed -i 's/^timeout .*/timeout 10/' binary/isolinux/isolinux.cfg; fi
-EOF
-chmod +x config/hooks/live/0990-menu.hook.binary
 lb build
+python3 "$src/tools/bundle.py" autoboot *.iso
 grep -q '^user-setup[[:space:]]' binary/live/filesystem.packages
 sha256sum *.iso > SHA256SUMS
 

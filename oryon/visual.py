@@ -55,7 +55,7 @@ QLabel#ok {color:#60efaf;font-weight:600;}
 QLabel#error {color:#ff8e96;}
 QPushButton,QComboBox,QLineEdit,QSpinBox,QListWidget,QPlainTextEdit {
 background:#232939;border:1px solid #414b61;border-radius:7px;padding:8px 11px;selection-background-color:#46549b;}
-QPushButton {font-weight:550;}
+QPushButton {font-weight:500;}
 QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QPlainTextEdit:focus {border:1px solid #72d6f1;}
 QPushButton:hover,QMenu::item:selected {background:#323c55;}
 QPushButton:pressed {background:#445177;}
@@ -96,7 +96,15 @@ def pix(name, color=TEXT, size=24):
             .replace('height="24"', f'height="{size * 2}"')
             .replace('stroke-width="2"', 'stroke-width="1.8"')
         )
-        pm.loadFromData(svg.encode(), "SVG")
+        if not pm.loadFromData(svg.encode(), "SVG"):
+            # Minimal Qt installs may omit the SVG image format plugin.
+            pm.loadFromData(
+                files("oryon").joinpath("assets", name + ".png").read_bytes()
+            )
+            p = QPainter(pm)
+            p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            p.fillRect(pm.rect(), QColor(color))
+            p.end()
     return pm
 
 

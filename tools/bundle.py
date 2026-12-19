@@ -49,12 +49,29 @@ def package(live=False):
     return stream.getvalue()
 
 
+def autoboot(path):
+    """Set the live BIOS menu timeout in place after live-build generates its menu."""
+    cfg = b"include menu.cfg\ndefault vesamenu.c32\nprompt 0\ntimeout 0\n"
+    with path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as iso:
+        start = iso.find(cfg)
+        if start < 0:
+            return
+        digest = hashlib.sha256(cfg).hexdigest().encode()
+        pos = iso.find(digest + b"  ./isolinux/isolinux.cfg")
+        if pos < 0 or start % 2048:
+            raise ValueError("Unrecognized ISOLINUX layout")
+        timed = cfg.replace(b"timeout 0", b"timeout 9")
+        iso[start : start + len(cfg)] = timed
+        iso[pos : pos + 64] = hashlib.sha256(timed).hexdigest().encode()
+
+
 def preview(src, dest):
     """Update only the ORYON application on a copy of our own preview media."""
     data = package(True)
     if dest.exists() or src.resolve() == dest.resolve():
         raise FileExistsError(dest)
     shutil.copyfile(src, dest)
+    autoboot(dest)
     with dest.open("r+b") as file, mmap.mmap(file.fileno(), 0) as iso:
         start = iso.find(MARKER) - data.index(MARKER)
         assert start > 0 and start % 2048 == 0
@@ -69,7 +86,9 @@ def preview(src, dest):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "preview":
+    if sys.argv[1] == "autoboot":
+        autoboot(Path(sys.argv[2]))
+    elif sys.argv[1] == "preview":
         preview(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
         Path(sys.argv[2]).write_bytes(package(sys.argv[1] == "live"))

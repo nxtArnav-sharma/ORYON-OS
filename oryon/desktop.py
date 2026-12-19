@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from . import VERSION, content, network, playit, updates, worlds
 from . import core as c
 from .shell import Shell
-from .visual import STYLE, Landscape, Monitor, frame
+from .visual import STYLE, Landscape, Monitor, frame, icon
 
 
 def label(text, kind=""):
@@ -409,6 +409,26 @@ class Window(Shell):
                             time.strftime("%d %b   %H:%M", time.localtime(stamp)),
                             "muted",
                         ),
+                    )
+                )
+        else:
+            layout.addWidget(label("Quick access", "section"))
+            links = []
+            for title, symbol, key in [
+                ("System monitor", "activity", "Monitor"),
+                ("Playit.gg", "network", "Playit.gg"),
+                ("Updates", "circle-arrow-up", "Updates"),
+            ]:
+                link = btn("  " + title, lambda k=key: self.navigate(k))
+                link.setIcon(icon(symbol, "#73eafb"))
+                link.setMinimumHeight(50)
+                links.append(link)
+            layout.addLayout(row(*links))
+            if os.getenv("ORYON_SHELL"):
+                layout.addWidget(
+                    label(
+                        "Live preview   ·   Save machine state to keep changes. Powering off clears this session.",
+                        "hint",
                     )
                 )
 
