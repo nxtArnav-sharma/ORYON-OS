@@ -269,6 +269,7 @@ def _start(name):
             "systemd-run",
             "--user",
             "--collect",
+            "--expand-environment=no",
             "--unit=" + unit(name),
             "--working-directory=" + str(game),
             "-p",

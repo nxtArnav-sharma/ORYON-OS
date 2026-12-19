@@ -30,7 +30,8 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           export ORYON_HOME="$RUNNER_TEMP/oryon test"
           systemctl --user status --no-pager || true
-          javac -d "$RUNNER_TEMP" tests/Echo.java
+          trap 'python3 -m oryon list; python3 -m oryon logs Sky; journalctl --user -u oryon-Sky.service --no-pager -n 30' ERR
+          javac --release 17 -d "$RUNNER_TEMP" tests/Echo.java
           jar --create --file "$RUNNER_TEMP/echo.jar" --main-class Echo -C "$RUNNER_TEMP" Echo.class
           python3 -m oryon create Sky Vanilla 1.21.4 --jar "$RUNNER_TEMP/echo.jar"
           cd "$GITHUB_WORKSPACE"
