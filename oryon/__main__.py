@@ -8,7 +8,7 @@ from . import core, host, network, vault, worlds
 def main():
     parser = argparse.ArgumentParser(prog="oryon")
     sub = parser.add_subparsers(dest="action")
-    for a in ("list", "updates", "gui", "selftest", "dashboard"):
+    for a in ("list", "updates", "gui", "selftest", "dashboard", "protect"):
         sub.add_parser(a)
     for a in (
         "create",
@@ -51,6 +51,8 @@ def main():
             p.add_argument("archive")
     args = parser.parse_args()
     a = args.action
+    if a == "protect":
+        return host.protect()
     if a == "dashboard":
         return host.dashboard()
     if a == "selftest":

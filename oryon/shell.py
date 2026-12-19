@@ -20,6 +20,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QPixmap, QSh
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, system, updates
+from . import VERSION, host, system, updates
 from . import core as c
 from .visual import DockIcon, Logo, frame, icon, pix, shadow
 
@@ -229,6 +230,8 @@ class Shell(QWidget):
             ("Ctrl+,", lambda: self.navigate("System")),
             ("Ctrl+B", self.browser),
             ("Ctrl+U", lambda: self.navigate("Updates")),
+            ("Ctrl+Shift+H", self.hosting_mode),
+            ("Ctrl+Shift+S", self.screenshot),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
 
@@ -268,11 +271,42 @@ class Shell(QWidget):
                 pass
         self.link.setToolTip("Network and system controls")
 
+    def screenshot(self):
+        folder = Path.home() / "Pictures"
+        target = folder / datetime.now().strftime("ORYON-%Y%m%d-%H%M%S-%f.png")
+        try:
+            folder.mkdir(exist_ok=True)
+            if shutil.which("grim") and os.environ.get("WAYLAND_DISPLAY"):
+                system.output("grim", str(target), timeout=15)
+            elif not self.grab().save(str(target)):
+                raise RuntimeError("Capture failed")
+            QMessageBox.information(self, "Screenshot saved", str(target))
+        except Exception as exc:
+            QMessageBox.warning(self, "Screenshot", str(exc))
+
+    def wallpaper(self, reset=False):
+        target = updates.SETTINGS / "wallpaper"
+        if reset:
+            target.unlink(missing_ok=True)
+        else:
+            name = QFileDialog.getOpenFileName(
+                self, "Wallpaper", "", "Images (*.png *.jpg *.jpeg *.webp)"
+            )[0]
+            if not name:
+                return
+            if QPixmap(name).isNull():
+                return QMessageBox.warning(self, "Display", "Cannot open that image.")
+            updates.atomic(target, name)
+        self.wall_size = QSize()
+        self.update()
+
     def paintEvent(self, e):
         p = QPainter(self)
         if self.wall_size != self.size():
             self.wall_size = self.size()
-            self.wall = pix("lake.png").scaled(
+            file = updates.SETTINGS / "wallpaper"
+            custom = QPixmap(file.read_text()) if file.is_file() else QPixmap()
+            self.wall = (pix("lake.png") if custom.isNull() else custom).scaled(
                 self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
             )
         p.drawPixmap(
@@ -439,6 +473,23 @@ class Shell(QWidget):
         d.exec()
         d.deleteLater()
 
+    def hosting_mode(self):
+        if not os.getenv("ORYON_SHELL") or self.job or self.admin_task:
+            return QMessageBox.information(
+                self,
+                "Hosting mode",
+                "Available on the ORYON desktop when operations finish.",
+            )
+        if (
+            QMessageBox.question(
+                self,
+                "Hosting mode",
+                "Release the desktop and switch to the terminal? Running servers stay online. Close other apps first. Press Enter to return.",
+            )
+            == QMessageBox.Yes
+        ):
+            host.enter()
+
     def control(self):
         menu = QMenu(self)
         menu.addAction("Network settings", lambda: self.navigate("Network"))
@@ -447,6 +498,11 @@ class Shell(QWidget):
         menu.addAction("System Settings", lambda: self.navigate("System"))
         menu.addAction("Software updates", lambda: self.navigate("Updates"))
         if os.environ.get("ORYON_SHELL"):
+            menu.addAction("Hosting mode", self.hosting_mode)
+            if shutil.which("swaylock") and not system.live():
+                menu.addAction(
+                    "Lock screen", lambda: self.spawn("swaylock", "-c", "121626")
+                )
             menu.addSeparator()
 
             def power(action):
@@ -454,23 +510,25 @@ class Shell(QWidget):
                     return QMessageBox.warning(
                         self, "Please wait", "An operation is running."
                     )
-                if any(c.state(n) != "Stopped" for n in c.names()):
-                    return QMessageBox.warning(
-                        self,
-                        "Stop servers first",
-                        "Save your worlds and stop all active servers.",
-                    )
                 if (
                     QMessageBox.question(
                         self,
                         "End session?",
-                        "Save open files before continuing. Continue?"
+                        "Save open files first. Stop active servers cleanly and continue?"
                         if system.persistent()
                         else "Unsaved live data will be lost. Continue?",
                     )
                     == QMessageBox.Yes
                 ):
-                    self.spawn("systemctl", action)
+
+                    def shutdown():
+                        for n in c.names():
+                            if c.state(n) == "Running":
+                                c.exclusive(c.stop_wait)(n)
+                            c.stopped(n)
+                        system.output("systemctl", action, timeout=30)
+
+                    self.work(shutdown)
 
             menu.addAction("Restart…", lambda: power("reboot"))
             menu.addAction("Shut down…", lambda: power("poweroff"))

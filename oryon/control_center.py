@@ -11,7 +11,7 @@ from zoneinfo import available_timezones
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressBar, QSlider
 
-from . import VERSION, core, system, updates
+from . import VERSION, core, host, system, updates
 from .visual import frame, icon, memory
 
 
@@ -227,6 +227,27 @@ class ControlCenter:
             layout.addWidget(
                 btn("Manage game tunnels", lambda: self.navigate("Playit.gg"))
             )
+            if shutil.which("bluetoothctl"):
+                layout.addWidget(
+                    btn("Bluetooth console", lambda: self.spawn("foot", "bluetoothctl"))
+                )
+            elif Path(system.APT).exists():
+                layout.addWidget(
+                    btn(
+                        "Install Bluetooth support…",
+                        lambda: self.admin(
+                            "Install Bluetooth", [system.APT, "install", "bluez"]
+                        ),
+                    )
+                )
+            if Path("/proc/net/dev").is_file():
+                for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
+                    dev, _, content = line.partition(":")
+                    fields = content.split()
+                    if dev.strip() != "lo" and len(fields) > 8:
+                        note(
+                            f"{dev.strip()}    ·    Received {int(fields[0]) / 2**20:.1f} MiB    ·    Sent {int(fields[8]) / 2**20:.1f} MiB since boot"
+                        )
         elif key == "Sound":
             volume, muted = system.sound()
             box = card(
@@ -282,6 +303,58 @@ class ControlCenter:
             large = toggle("Larger desktop text", "large-text")
             large.toggled.connect(lambda _: self.apply_text())
             layout.addWidget(btn("Toggle maximized view", self.zoom))
+            if shutil.which("wdisplays"):
+                layout.addWidget(
+                    btn(
+                        "Resolution and monitor layout", lambda: self.spawn("wdisplays")
+                    )
+                )
+            if shutil.which("brightnessctl") and list(
+                Path("/sys/class/backlight").glob("*")
+            ):
+                layout.addLayout(
+                    row(
+                        btn(
+                            "Dim screen",
+                            lambda: self.work(
+                                lambda: system.output(
+                                    "brightnessctl", "-c", "backlight", "set", "10%-"
+                                )
+                            ),
+                        ),
+                        btn(
+                            "Brighten screen",
+                            lambda: self.work(
+                                lambda: system.output(
+                                    "brightnessctl", "-c", "backlight", "set", "+10%"
+                                )
+                            ),
+                        ),
+                    )
+                )
+            layout.addLayout(
+                row(
+                    btn("Choose wallpaper", self.wallpaper),
+                    btn("Restore landscape", lambda: self.wallpaper(True)),
+                    btn("Screenshot", self.screenshot),
+                )
+            )
+            if Path(system.APT).exists() and not shutil.which("wdisplays"):
+                layout.addWidget(
+                    btn(
+                        "Install display tools…",
+                        lambda: self.admin(
+                            "Display tools",
+                            [
+                                system.APT,
+                                "install",
+                                "wdisplays",
+                                "brightnessctl",
+                                "grim",
+                            ],
+                        ),
+                    )
+                )
         elif key == "Power":
             batteries = list(Path("/sys/class/power_supply").glob("BAT*/capacity"))
             card(
@@ -291,6 +364,17 @@ class ControlCenter:
             )
             from PySide6.QtWidgets import QCheckBox
 
+            sensors = host.health()
+            if sensors:
+                note("    ·    ".join(sensors))
+            if batteries:
+                safe = QCheckBox(
+                    "Stop servers gracefully at 8% battery while discharging"
+                )
+                safe.setChecked(updates.flag("critical-stop"))
+                safe.toggled.connect(lambda on: self.work(lambda: host.guard(on)))
+                layout.addWidget(safe)
+
             inhibit = QCheckBox("Prevent automatic sleep during this session")
             inhibit.setChecked(self.inhibitor is not None)
             inhibit.toggled.connect(self.awake)
@@ -299,6 +383,9 @@ class ControlCenter:
                 "Requests a system sleep inhibitor while ORYON runs. Closing a laptop lid may still trigger suspend."
             )
             if os.getenv("ORYON_SHELL"):
+                layout.addWidget(
+                    btn("Enter Hosting Mode", self.hosting_mode, "primary")
+                )
                 layout.addWidget(btn("Restart and shutdown options", self.control))
         elif key == "Storage":
             for path, title in [("/", "System"), (str(Path.home()), "Home")]:

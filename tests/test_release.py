@@ -51,7 +51,9 @@ class ReleaseTests(unittest.TestCase):
         bad = self.root / "bad.zip"
         with zipfile.ZipFile(src) as old, zipfile.ZipFile(bad, "w") as z:
             for key in old.namelist():
-                z.writestr(key, b"changed" if key == "game/mods/data" else old.read(key))
+                z.writestr(
+                    key, b"changed" if key == "game/mods/data" else old.read(key)
+                )
         with self.assertRaisesRegex(ValueError, "Checksum"):
             vault.recover(bad, "Bad", 25566)
         self.assertFalse(c.path("Bad").exists())

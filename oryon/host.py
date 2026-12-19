@@ -160,6 +160,7 @@ def dashboard():
             print(
                 f"  {name:22} {c.state(name):12} {cfg['software']:12} {cfg['port']:6}   {cfg['ram']} MiB"
             )
+        print("  " + "    ".join(health()))
         print("\n  Press Enter to return to the desktop.", flush=True)
         if select.select([sys.stdin], [], [], 10)[0]:
             return
@@ -203,3 +204,48 @@ def health():
             except (ValueError, OSError):
                 pass
     return sensors
+
+
+def critical():
+    for battery in Path("/sys/class/power_supply").glob("BAT*"):
+        try:
+            if (battery / "status").read_text().strip() == "Discharging" and int(
+                (battery / "capacity").read_text()
+            ) <= 8:
+                return True
+        except (ValueError, OSError):
+            continue
+    return False
+
+
+def protect():
+    if not updates.flag("critical-stop") or not critical():
+        return
+    for n in c.names():
+        if c.state(n) == "Running":
+            try:
+                c.exclusive(c.stop_wait)(n)
+            except Exception as exc:
+                print(f"{n} could not be stopped: {exc}", file=sys.stderr)
+
+
+def guard(enabled):
+    folder = unit_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    timer = "oryon-battery.timer"
+    if enabled:
+        updates.atomic(
+            folder / "oryon-battery.service",
+            "[Service]\nType=oneshot\nTimeoutStartSec=infinity\nExecStart=/usr/local/bin/oryon protect\n",
+        )
+        updates.atomic(
+            folder / timer,
+            "[Timer]\nOnStartupSec=60\nOnUnitInactiveSec=60\nAccuracySec=10\n[Install]\nWantedBy=timers.target\n",
+        )
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=20)
+    subprocess.run(
+        ["systemctl", "--user", "enable" if enabled else "disable", "--now", timer],
+        check=True,
+        timeout=25,
+    )
+    updates.flag("critical-stop", enabled)

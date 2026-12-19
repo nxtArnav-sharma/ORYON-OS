@@ -28,9 +28,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, content, network, playit, system, updates, worlds
+from . import VERSION, content, host, network, playit, system, updates, worlds
 from . import core as c
 from .control_center import ControlCenter
+from .manager_tools import ManagerTools
 from .shell import Shell
 from .visual import STYLE, Landscape, Monitor, frame, icon
 
@@ -88,7 +89,7 @@ class Job(QThread):
             self.done.emit(None, str(exc) or type(exc).__name__)
 
 
-class Window(ControlCenter, Shell):
+class Window(ManagerTools, ControlCenter, Shell):
     def __init__(self):
         super().__init__()
         self.init_controls()
@@ -572,7 +573,7 @@ class Window(ControlCenter, Shell):
     def showpage(self, key):
         self.view = key
         n = self.current = self.select.currentText()
-        detail = key in ("Server", "Console", "Options", "Players", "Files")
+        detail = key in ("Server", "Console", "Options", "Players", "Files", "Hosting")
         self.select.setVisible(
             bool(c.names()) and (detail or key in ("Worlds", "Content", "Backups"))
         )
@@ -612,13 +613,21 @@ class Window(ControlCenter, Shell):
             None,
         )
         if key in ("Overview", "Servers"):
+            head.addWidget(btn("Recover", self.copy_server))
             head.addWidget(btn("+  New server", self.new, "primary"))
         if detail or key in ("Backups", "Playit.gg", "Monitor"):
             head.addWidget(btn("Refresh", lambda: self.showpage(key)))
         layout.addLayout(head)
         if detail:
             tabs = QHBoxLayout()
-            for title in ("Server", "Console", "Options", "Players", "Files"):
+            for title in (
+                "Server",
+                "Console",
+                "Options",
+                "Players",
+                "Files",
+                "Hosting",
+            ):
                 tab = btn(title, lambda k=title: self.showpage(k))
                 tab.setCheckable(True)
                 tab.setChecked(title == key)
@@ -657,6 +666,16 @@ class Window(ControlCenter, Shell):
                 self.activities(layout)
         elif key == "Monitor":
             layout.addWidget(Monitor())
+            for sensor in host.health():
+                hint(sensor)
+            if os.environ.get("ORYON_SHELL"):
+                layout.addWidget(
+                    btn(
+                        "Hosting Mode    ·    Ctrl+Shift+H",
+                        self.hosting_mode,
+                        "primary",
+                    )
+                )
             hint("Samples every two seconds while this page is open.")
             layout.addWidget(label("Java services", "section"))
             for name in c.names():
@@ -822,10 +841,17 @@ class Window(ControlCenter, Shell):
             layout.addWidget(Landscape(height=142))
             hint("Create a server before accessing " + key.lower() + ".")
             layout.addWidget(btn("New server", self.new, "primary"))
+        elif key == "Hosting":
+            self.hosting(layout, n)
         elif key == "Files":
             layout.addWidget(label("Server directory", "section"))
             hint(str(c.path(n) / "game"))
-            layout.addWidget(btn("Open file manager", self.files, "primary"))
+            layout.addLayout(
+                row(
+                    btn("Open file manager", self.files, "primary"),
+                    btn("Edit configuration…", lambda: self.edit(n)),
+                )
+            )
             layout.addWidget(label("Latest console output", "section"))
             out = QPlainTextEdit()
             out.setReadOnly(True)
@@ -1050,23 +1076,25 @@ class Window(ControlCenter, Shell):
             layout.addWidget(self.log, 1)
             line = QLineEdit()
             line.setPlaceholderText("Server command")
+            sent = self.console_history(n, line)
 
             def send():
                 cmd = line.text()
-                self.work(lambda: c.command(n, cmd), lambda _: line.clear())
+                self.work(lambda: c.command(n, cmd), lambda _: sent(cmd))
 
             line.returnPressed.connect(send)
             layout.addLayout(row(line, btn("Send", send, "primary")))
             self.refresh()
             return
         elif key == "Backups":
+            self.full_backups(layout, n)
             hint(
-                "Stop the server first. This preview handles the default world folder only. Use trusted archives."
+                "Stop the server first. Use a full ZIP for split dimensions. Only restore trusted archives."
             )
 
             def restore():
                 f = QFileDialog.getOpenFileName(
-                    self, "Restore world", "", "World (*.tar.gz *.tgz *.zip *.rar)"
+                    self, "Restore world", "", "World (*.tar.gz *.tgz *.zip *.rar *.7z)"
                 )[0]
                 if f and confirm(
                     "Replace the default world? A safety ZIP will be created first."
@@ -1122,6 +1150,7 @@ def smoke():
             "Options",
             "Players",
             "Files",
+            "Hosting",
             "Monitor",
             "Updates",
         ]:
