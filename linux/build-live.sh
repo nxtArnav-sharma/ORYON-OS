@@ -14,6 +14,7 @@ cat >>config/package-lists/oryon.list.chroot <<'EOF'
 live-boot
 live-config
 live-config-systemd
+user-setup
 systemd-sysv
 sudo
 network-manager
@@ -28,8 +29,6 @@ libglx-mesa0
 dbus-x11
 xkb-data
 libinput10
-libpam-systemd
-dbus-user-session
 libseat1
 libqt6svg6
 qt6-qpa-plugins
@@ -52,5 +51,6 @@ LOGIN
 EOF
 chmod +x config/hooks/live/0100-oryon.hook.chroot
 lb build
+grep -q '^user-setup[[:space:]]' binary/live/filesystem.packages
 sha256sum *.iso > SHA256SUMS
 
