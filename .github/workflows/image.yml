@@ -21,7 +21,7 @@ jobs:
           sudo docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie-slim bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y live-build ca-certificates squashfs-tools
+            apt-get install -y live-build ca-certificates squashfs-tools python3
             bash linux/build-live.sh
             cd build/live.*
             sha256sum --check SHA256SUMS
