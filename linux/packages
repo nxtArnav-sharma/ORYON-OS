@@ -17,5 +17,9 @@ fonts-inter
 mpv
 alsa-utils
 foot
+falkon
+network-manager
+pcmanfm-qt
+sudo
 git
 openjdk-21-jdk-headless

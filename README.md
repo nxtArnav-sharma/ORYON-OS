@@ -1,6 +1,8 @@
 # ORYON OS
 
-A lightweight, local-first Minecraft server manager and experimental Debian 13 live image for x86-64 laptops. **Desktop preview 0.2.0**. No production ISO or automatic disk installer yet.
+A lightweight, local-first Minecraft server manager and experimental Debian 13 live image for x86-64 laptops. **Desktop preview 0.3.0**. No production ISO or automatic disk installer yet.
+
+See the [Ubuntu Desktop comparison and persistent VM notes](DESKTOP.md). Use Ctrl+, for System Settings, Ctrl+U for Debian and ORYON updates, and Ctrl+B for the browser. Content provider keys belong in Server Manager → Preferences.
 
 [![Debian checks](https://github.com/nxtArnav-sharma/ORYON-OS/actions/workflows/check.yml/badge.svg)](https://github.com/nxtArnav-sharma/ORYON-OS/actions/workflows/check.yml)
 

@@ -31,6 +31,7 @@ def package(live=False):
                 ".py",
                 ".svg",
                 ".png",
+                ".html",
                 ".txt",
                 ".json",
             ):
@@ -65,13 +66,35 @@ def autoboot(path):
         iso[pos : pos + 64] = hashlib.sha256(timed).hexdigest().encode()
 
 
-def preview(src, dest):
+def enable_vm_storage(path):
+    """Enable Debian live persistence on an explicit VirtualBox BIOS preview copy."""
+    with path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as iso:
+        start = iso.find(b"label live-amd64\n\tmenu label ")
+        if start < 0 or start % 2048:
+            raise ValueError("Unrecognized live menu")
+        cfg = iso[start : iso.find(b"\0", start, start + 2048)]
+        digest = hashlib.sha256(cfg).hexdigest().encode()
+        pos = iso.find(digest + b"  ./isolinux/live.cfg")
+        new = cfg.replace(b"components quiet splash\n", b"components persistence \n", 1)
+        if b"^Live system (amd64)" in cfg and new != cfg:
+            new = new.replace(b"^Live system (amd64)", b"^ORYON OS 0.3", 1).replace(
+                b"components persistence \n", b"components persistence quiet  \n", 1
+            )
+        if pos < 0 or new == cfg or len(new) != len(cfg):
+            raise ValueError("Live menu cannot be updated")
+        iso[start : start + len(cfg)] = new
+        iso[pos : pos + 64] = hashlib.sha256(new).hexdigest().encode()
+
+
+def preview(src, dest, persistent=False):
     """Update only the ORYON application on a copy of our own preview media."""
     data = package(True)
     if dest.exists() or src.resolve() == dest.resolve():
         raise FileExistsError(dest)
     shutil.copyfile(src, dest)
     autoboot(dest)
+    if persistent:
+        enable_vm_storage(dest)
     with dest.open("r+b") as file, mmap.mmap(file.fileno(), 0) as iso:
         start = iso.find(MARKER) - data.index(MARKER)
         assert start > 0 and start % 2048 == 0
@@ -88,7 +111,7 @@ def preview(src, dest):
 if __name__ == "__main__":
     if sys.argv[1] == "autoboot":
         autoboot(Path(sys.argv[2]))
-    elif sys.argv[1] == "preview":
-        preview(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] in ("preview", "persistent-vm"):
+        preview(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[1] == "persistent-vm")
     else:
         Path(sys.argv[2]).write_bytes(package(sys.argv[1] == "live"))

@@ -28,8 +28,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, content, network, playit, updates, worlds
+from . import VERSION, content, network, playit, system, updates, worlds
 from . import core as c
+from .control_center import ControlCenter
 from .shell import Shell
 from .visual import STYLE, Landscape, Monitor, frame, icon
 
@@ -87,9 +88,12 @@ class Job(QThread):
             self.done.emit(None, str(exc) or type(exc).__name__)
 
 
-class Window(Shell):
+class Window(ControlCenter, Shell):
     def __init__(self):
         super().__init__()
+        self.init_controls()
+        self.apply_text()
+        self.manager_status = "Check GitHub for a signed ORYON release."
         self.job = None
         self.view = self.current = ""
         self.release = None
@@ -128,11 +132,18 @@ class Window(Shell):
             self.last_check = time.monotonic()
             self.manual = force
             self.checker = Job(updates.release)
+            if force:
+                self.caption.setText("Checking GitHub Releases…")
             self.checker.done.connect(self.release_available)
             self.checker.start()
         self.online = online
 
     def release_available(self, value, error):
+        self.manager_status = error or (
+            "Release available" if value else "No newer signed release found."
+        ) + time.strftime("   ·   %H:%M")
+        if self.view == "Updates" and self.isEnabled():
+            self.showpage("Updates")
         if error:
             self.last_check = time.monotonic() - 85800
             if self.manual:
@@ -142,11 +153,11 @@ class Window(Shell):
         self.indicator.setVisible(bool(value))
         if value:
             self.indicator.setText("Update " + value[0])
-            if updates.flag("automatic") and self.isEnabled():
+            if updates.flag("automatic") and self.isEnabled() and not self.admin_task:
                 self.work(lambda: updates.install(value), self.updated)
             elif self.manual or self.view == "Updates":
                 self.navigate("Updates")
-        elif self.manual:
+        elif self.manual and self.view != "Updates":
             QMessageBox.information(
                 self, "Update Center", "No newer signed application release was found."
             )
@@ -166,8 +177,10 @@ class Window(Shell):
             os.execv("/usr/local/bin/oryon", ["oryon", "gui"])
 
     def closeEvent(self, e):
-        if (self.job and self.job.isRunning()) or (
-            self.checker and self.checker.isRunning()
+        if (
+            self.admin_task
+            or (self.job and self.job.isRunning())
+            or (self.checker and self.checker.isRunning())
         ):
             e.ignore()
         elif os.environ.get("ORYON_SHELL"):
@@ -427,7 +440,9 @@ class Window(Shell):
             if os.getenv("ORYON_SHELL"):
                 layout.addWidget(
                     label(
-                        "Live preview   ·   Save machine state to keep changes. Powering off clears this session.",
+                        "Persistent storage   ·   Changes saved on the data disk. Keep independent backups."
+                        if system.persistent()
+                        else "Live preview   ·   Save machine state to keep changes. Powering off clears this session.",
                         "hint",
                     )
                 )
@@ -561,17 +576,12 @@ class Window(Shell):
         self.select.setVisible(
             bool(c.names()) and (detail or key in ("Worlds", "Content", "Backups"))
         )
+        os_panel = key in system.SECTIONS
+        self.back_to_manager.setVisible(os_panel)
+        self.app_title.setText("System Settings" if os_panel else "Server Manager")
         for k, b in self.nav.items():
-            b.setChecked(
-                k
-                == (
-                    "Servers"
-                    if detail
-                    else "Settings"
-                    if key in ("Monitor", "Updates")
-                    else key
-                )
-            )
+            b.setVisible((k in system.SECTIONS) == os_panel)
+            b.setChecked(k == ("Servers" if detail else key))
         old = self.pages.currentWidget()
         if old:
             self.pages.removeWidget(old)
@@ -583,21 +593,20 @@ class Window(Shell):
         layout.setContentsMargins(26, 21, 26, 22)
         layout.setSpacing(14)
         self.caption.setText(
-            "Server Manager"
-            if key not in ("Settings", "Updates", "Monitor")
-            else {
-                "Settings": "System Settings",
-                "Updates": "Update Center",
-                "Monitor": "System Monitor",
-            }[key]
+            {"Updates": "Update Center", "Monitor": "System Monitor"}.get(
+                key, "System Settings" if os_panel else "Server Manager"
+            )
         )
         head = row(
             label(
                 n
                 if detail
-                else {"Updates": "Update Center", "Monitor": "System monitor"}.get(
-                    key, key
-                ),
+                else {
+                    "Updates": "Update Center",
+                    "Monitor": "System monitor",
+                    "System": "System Settings",
+                    "Preferences": "Server preferences",
+                }.get(key, key),
                 "heading",
             ),
             None,
@@ -630,6 +639,14 @@ class Window(Shell):
             b.setChecked(updates.flag(name))
             b.toggled.connect(lambda on: updates.flag(name, on))
             layout.addWidget(b)
+            return b
+
+        if os_panel:
+            self.system_view(key, layout, toggle)
+            if key != "Updates":
+                layout.addStretch()
+                self.scroll.verticalScrollBar().setValue(0)
+                return
 
         if key in ("Overview", "Servers"):
             if key == "Overview":
@@ -661,11 +678,8 @@ class Window(Shell):
                 )
             )
         elif key == "Updates":
-            layout.addWidget(Landscape(height=112))
-            layout.addWidget(label("ORYON Manager   " + VERSION, "section"))
-            hint(
-                "GitHub Releases   ·   Stable channel   ·   Ed25519 signature verification"
-            )
+            layout.addWidget(label("ORYON desktop and manager   " + VERSION, "section"))
+            hint(self.manager_status)
             toggle("Install verified manager updates automatically", "automatic")
             if self.release:
                 release = self.release
@@ -682,7 +696,7 @@ class Window(Shell):
                 )
             layout.addLayout(
                 row(
-                    btn("Check for updates", lambda: self.check_online(True)),
+                    btn("Check GitHub releases", lambda: self.check_online(True)),
                     btn(
                         "Release notes",
                         lambda: self.browser(
@@ -762,17 +776,10 @@ class Window(Shell):
                         ),
                     )
                 )
-        elif key == "Settings":
-            layout.addLayout(
-                row(
-                    btn("Updates", lambda: self.showpage("Updates")),
-                    btn("Network", lambda: self.spawn("foot", "nmtui")),
-                    btn("Audio", lambda: self.spawn("foot", "alsamixer")),
-                )
+        elif key == "Preferences":
+            layout.addWidget(
+                btn("Open System Settings", lambda: self.navigate("System"))
             )
-            toggle("Reduce motion", "reduced-motion")
-            toggle("Skip startup animation", "skip-intro")
-            toggle("Mute startup chime", "mute")
             layout.addWidget(label("Content providers", "section"))
 
             hint(

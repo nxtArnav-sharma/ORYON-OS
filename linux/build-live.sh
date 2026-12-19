@@ -17,14 +17,10 @@ live-config
 live-config-systemd
 user-setup
 systemd-sysv
-sudo
-network-manager
 wpasupplicant
 firmware-iwlwifi
 firmware-realtek
 labwc
-falkon
-pcmanfm-qt
 libqt6waylandclient6
 qt6-wayland
 libgl1

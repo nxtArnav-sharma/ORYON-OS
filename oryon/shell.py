@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, updates
+from . import VERSION, system, updates
 from . import core as c
 from .visual import DockIcon, Logo, frame, icon, pix, shadow
 
@@ -106,7 +106,8 @@ class Shell(QWidget):
             ("Content", "puzzle"),
             ("Backups", "archive"),
             ("Playit.gg", "network"),
-            ("Settings", "settings"),
+            ("Preferences", "settings"),
+            *system.SECTIONS.items(),
         ]:
             b = button("  " + text, lambda k=text: self.navigate(k), "nav", sym)
             b.setIconSize(QSize(18, 18))
@@ -114,6 +115,10 @@ class Shell(QWidget):
             self.nav[text] = b
             left.addWidget(b)
         left.addStretch()
+        self.back_to_manager = button(
+            "  Server Manager", lambda: self.navigate("Overview"), "nav", "server"
+        )
+        left.addWidget(self.back_to_manager)
         self.select = QComboBox()
         self.select.setPlaceholderText("Select server")
         left.addWidget(self.select)
@@ -135,11 +140,17 @@ class Shell(QWidget):
         brand = button("ORYON OS", self.launcher)
         brand.setStyleSheet("font-weight:750")
         bar.addWidget(brand)
-        bar.addWidget(button("Server Manager", lambda: self.navigate("Overview")))
+        self.app_title = button("Server Manager", lambda: self.navigate("Overview"))
+        bar.addWidget(self.app_title)
         for text in ("File", "View", "Window", "Help"):
             b = button(text, lambda k=text: self.menu(k))
             bar.addWidget(b)
         bar.addStretch()
+        self.opening = QLabel("Opening browser…")
+        self.opening.hide()
+        bar.addWidget(self.opening)
+        self.browser_timer = QTimer(self)
+        self.browser_timer.timeout.connect(self.check_browser)
         self.indicator = button("", lambda: self.navigate("Updates"))
         self.indicator.hide()
         bar.addWidget(self.indicator)
@@ -172,7 +183,7 @@ class Shell(QWidget):
                 "Browser",
                 "#aa68ff",
                 "#5816cb",
-                lambda: self.browser("https://playit.gg/"),
+                self.browser,
             ),
             (
                 "network",
@@ -190,10 +201,10 @@ class Shell(QWidget):
             ),
             (
                 "settings",
-                "Settings",
+                "System Settings",
                 "#a4b3cf",
                 "#465372",
-                lambda: self.navigate("Settings"),
+                lambda: self.navigate("System"),
             ),
             (
                 "circle-arrow-up",
@@ -215,7 +226,9 @@ class Shell(QWidget):
             ("Ctrl+Space", self.launcher),
             ("Ctrl+M", self.hide_app),
             ("F11", self.zoom),
-            ("Ctrl+,", lambda: self.navigate("Settings")),
+            ("Ctrl+,", lambda: self.navigate("System")),
+            ("Ctrl+B", self.browser),
+            ("Ctrl+U", lambda: self.navigate("Updates")),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
 
@@ -241,7 +254,11 @@ class Shell(QWidget):
         return super().eventFilter(w, e)
 
     def clocktick(self):
-        self.clock.setText(datetime.now().strftime("%a  %d %b   %H:%M"))
+        self.clock.setText(
+            datetime.now().strftime(
+                "%a  %d %b   " + ("%I:%M %p" if updates.flag("clock12") else "%H:%M")
+            )
+        )
         batteries = list(Path("/sys/class/power_supply").glob("BAT*/capacity"))
         self.battery.setVisible(bool(batteries))
         if batteries:
@@ -313,6 +330,8 @@ class Shell(QWidget):
             ],
             "View": [
                 ("Overview", lambda: self.navigate("Overview")),
+                ("System Settings", lambda: self.navigate("System")),
+                ("Server preferences", lambda: self.navigate("Preferences")),
                 ("Monitor", lambda: self.navigate("Monitor")),
                 ("Refresh", lambda: self.navigate(self.view)),
             ],
@@ -362,11 +381,31 @@ class Shell(QWidget):
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
-    def browser(self, url):
-        if shutil.which("falkon"):
-            self.spawn("falkon", url)
-        else:
-            QDesktopServices.openUrl(QUrl(url))
+    def browser(self, url=None):
+        try:
+            self.browser_process = system.launch_browser(url)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Browser", str(exc))
+            return
+        self.opening.show()
+        self.browser_ticks = 0
+        self.browser_timer.start(500)
+
+    def check_browser(self):
+        result = self.browser_process.poll()
+        self.browser_ticks += 1
+        if self.browser_ticks >= 22 or result is not None:
+            self.opening.hide()
+        if result is not None or self.browser_ticks >= 80:
+            self.browser_timer.stop()
+            if result and result > 0:
+                QMessageBox.warning(
+                    self,
+                    "Browser",
+                    "Browser exited with code "
+                    + str(result)
+                    + ". Check network settings or launch falkon from Terminal for details.",
+                )
 
     def launcher(self):
         d = QDialog(self)
@@ -402,15 +441,16 @@ class Shell(QWidget):
 
     def control(self):
         menu = QMenu(self)
-        menu.addAction("Network settings", lambda: self.spawn("foot", "nmtui"))
-        menu.addAction("Audio mixer", lambda: self.spawn("foot", "alsamixer"))
+        menu.addAction("Network settings", lambda: self.navigate("Network"))
+        menu.addAction("Sound", lambda: self.navigate("Sound"))
         menu.addAction("System monitor", lambda: self.navigate("Monitor"))
-        menu.addAction("Startup and preferences", lambda: self.navigate("Settings"))
+        menu.addAction("System Settings", lambda: self.navigate("System"))
+        menu.addAction("Software updates", lambda: self.navigate("Updates"))
         if os.environ.get("ORYON_SHELL"):
             menu.addSeparator()
 
             def power(action):
-                if self.job and self.job.isRunning():
+                if self.job or self.admin_task:
                     return QMessageBox.warning(
                         self, "Please wait", "An operation is running."
                     )
@@ -423,8 +463,10 @@ class Shell(QWidget):
                 if (
                     QMessageBox.question(
                         self,
-                        "End live session?",
-                        "Unsaved live data will be lost. Continue?",
+                        "End session?",
+                        "Save open files before continuing. Continue?"
+                        if system.persistent()
+                        else "Unsaved live data will be lost. Continue?",
                     )
                     == QMessageBox.Yes
                 ):

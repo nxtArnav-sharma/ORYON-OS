@@ -1,0 +1,378 @@
+"""System Settings for the native ORYON session."""
+
+import os
+import platform
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from zoneinfo import available_timezones
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressBar, QSlider
+
+from . import VERSION, core, system, updates
+from .visual import frame, icon, memory
+
+
+class ControlCenter:
+    def init_controls(self):
+        self.apt_result = None
+        self.apt_error = ""
+        self.admin_task = None
+        self.inhibitor = None
+        self.admin_timer = QTimer(self)
+        self.admin_timer.timeout.connect(self.admin_finished)
+        if updates.flag("stay-awake") and os.getenv("ORYON_SHELL"):
+            self.awake(True)
+
+    def awake(self, on):
+        if self.inhibitor:
+            self.inhibitor.stdin.close()
+            self.inhibitor = None
+        if on:
+            try:
+                self.inhibitor = subprocess.Popen(
+                    [
+                        "systemd-inhibit",
+                        "--what=sleep:idle",
+                        "--mode=block",
+                        "--who=ORYON",
+                        "--why=Server hosting",
+                        "cat",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                )
+            except OSError as e:
+                QMessageBox.warning(self, "Power", str(e))
+                on = False
+            QTimer.singleShot(900, self.check_inhibitor)
+        updates.flag("stay-awake", on)
+
+    def check_inhibitor(self):
+        if self.inhibitor and self.inhibitor.poll() is not None:
+            self.awake(False)
+            if self.view == "Power":
+                self.showpage("Power")
+            QMessageBox.warning(
+                self, "Power", "The system refused the sleep inhibitor."
+            )
+
+    def admin(self, action, args):
+        if self.admin_task:
+            return
+        try:
+            self.admin_task = subprocess.Popen(
+                ["foot", "--title", action, "sudo", *args], start_new_session=True
+            )
+        except OSError as e:
+            QMessageBox.warning(self, action, str(e))
+            return
+        self.admin_action = action
+        self.admin_timer.start(600)
+        self.showpage(self.view)
+
+    def admin_finished(self):
+        code = self.admin_task.poll()
+        if code is None:
+            return
+        self.admin_task = None
+        self.admin_timer.stop()
+        if code:
+            QMessageBox.warning(
+                self,
+                self.admin_action,
+                "Operation cancelled or failed. Check permissions and the network.",
+            )
+        if self.admin_action in ("Upgrade Debian", "Refresh Debian"):
+            self.apt_result = None
+            if not code:
+                self.check_apt(False)
+                return
+        if self.view in system.SECTIONS:
+            self.showpage(self.view)
+
+    def check_apt(self, refresh=True):
+        if self.job or self.admin_task:
+            return
+
+        def run():
+            try:
+                return (
+                    system.check_packages() if refresh else system.package_plan()
+                ), ""
+            except Exception as e:
+                return None, str(e)
+
+        def done(result):
+            self.apt_result, self.apt_error = result
+            self.showpage("Updates")
+
+        self.work(run, done)
+        self.caption.setText("Checking Debian packages…")
+
+    def system_view(self, key, layout, toggle):
+        from .desktop import btn, combo, label, row
+
+        def note(s):
+            layout.addWidget(label(s, "hint"))
+
+        def card(title, desc="", *actions):
+            panel, box = frame(vertical=True)
+            box.addWidget(label(title, "section"))
+            if desc:
+                box.addWidget(label(desc, "hint"))
+            if actions:
+                box.addLayout(row(*actions))
+            layout.addWidget(panel)
+            return box
+
+        def go(title, k):
+            b = btn("  " + title, lambda: self.navigate(k))
+            b.setIcon(icon(system.SECTIONS[k], "#71f4ff"))
+            return b
+
+        if self.admin_task:
+            note(self.admin_action + " in progress. Follow the prompts in Terminal.")
+        if key == "System":
+            mem = memory()
+            distro = (
+                platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+                if Path("/etc/os-release").exists()
+                else platform.system()
+            )
+            card(
+                "ORYON OS   " + VERSION,
+                "   ·   ".join(
+                    [distro, platform.machine(), f"{os.cpu_count()} logical CPUs"]
+                    + ([f"{mem[1]:.1f} GiB RAM"] if mem else [])
+                ),
+                go("Storage", "Storage"),
+                go("Software updates", "Updates"),
+            )
+            if system.persistent():
+                note(
+                    "Persistent live system. Keep the boot image and data disk together. This preview signs in automatically."
+                )
+            elif system.live():
+                note(
+                    "Live session. Powering off clears changes, including newly installed packages and server data."
+                )
+            zones = combo(sorted(available_timezones()) or ["UTC"])
+            zone = (
+                system.read("timedatectl", "show", "-p", "Timezone", "--value") or "UTC"
+            )
+            zones.setCurrentText(zone)
+            card(
+                "Date and time",
+                time.strftime("%A, %d %B %Y   ·   %H:%M %Z"),
+                zones,
+                btn(
+                    "Set time zone",
+                    lambda: self.admin(
+                        "Set time zone",
+                        ["/usr/bin/timedatectl", "set-timezone", zones.currentText()],
+                    ),
+                ),
+            )
+            clock = toggle("Use a 12-hour clock", "clock12")
+            clock.toggled.connect(lambda _: self.clocktick())
+            card(
+                "Applications",
+                "Manage game downloads and provider credentials separately.",
+                btn("Server preferences", lambda: self.navigate("Preferences")),
+                btn("Open browser", lambda: self.browser("https://playit.gg/")),
+            )
+        elif key == "Network":
+            devices, ips, wifi = system.network()
+            card(
+                "Connections",
+                "\n".join(devices) or "No NetworkManager devices detected.",
+                btn("Manage connections", lambda: self.spawn("foot", "nmtui")),
+                go("Refresh", "Network"),
+            )
+            card(
+                "Local IPv4",
+                ", ".join(ips) or "No address assigned.",
+                *(
+                    [
+                        btn(
+                            "Copy address",
+                            lambda: QApplication.clipboard().setText(ips[0]),
+                        )
+                    ]
+                    if ips
+                    else []
+                ),
+            )
+            if wifi:
+                radio = system.read("nmcli", "radio", "wifi") == "enabled"
+                card(
+                    "Wi-Fi",
+                    "Radio " + ("enabled" if radio else "disabled"),
+                    btn(
+                        "Turn off" if radio else "Turn on",
+                        lambda: self.work(
+                            lambda: system.output(
+                                "nmcli", "radio", "wifi", "off" if radio else "on"
+                            )
+                        ),
+                    ),
+                )
+            else:
+                note(
+                    "No wireless adapter detected. VirtualBox normally provides wired networking."
+                )
+            layout.addWidget(
+                btn("Manage game tunnels", lambda: self.navigate("Playit.gg"))
+            )
+        elif key == "Sound":
+            volume, muted = system.sound()
+            box = card(
+                "Output volume",
+                "ALSA master output"
+                if volume is not None
+                else "No Master control. Select an output in the mixer.",
+            )
+            if volume is not None:
+                slider = QSlider(Qt.Horizontal)
+                slider.setRange(0, 100)
+                slider.setValue(volume)
+                current = label(str(volume) + "%")
+                timer = QTimer(slider)
+                timer.setSingleShot(True)
+                timer.timeout.connect(
+                    lambda: self.work(
+                        lambda value=slider.value(): system.output(
+                            "amixer", "-q", "set", "Master", str(value) + "%"
+                        )
+                    )
+                )
+                slider.valueChanged.connect(
+                    lambda v: (current.setText(str(v) + "%"), timer.start(400))
+                )
+                box.addLayout(
+                    row(
+                        slider,
+                        current,
+                        btn(
+                            "Unmute" if muted else "Mute",
+                            lambda: self.work(
+                                lambda: system.output(
+                                    "amixer", "-q", "set", "Master", "toggle"
+                                )
+                            ),
+                        ),
+                    )
+                )
+            layout.addWidget(
+                btn("Open audio mixer", lambda: self.spawn("foot", "alsamixer"))
+            )
+            toggle("Mute startup chime", "mute")
+        elif key == "Display":
+            for screen in QApplication.screens():
+                size = screen.size()
+                card(
+                    screen.name() or "Display",
+                    f"{size.width()} × {size.height()}   ·   {screen.refreshRate():.0f} Hz   ·   {screen.devicePixelRatio():.2g}× scale",
+                )
+            toggle("Reduce motion", "reduced-motion")
+            toggle("Skip startup animation", "skip-intro")
+            large = toggle("Larger desktop text", "large-text")
+            large.toggled.connect(lambda _: self.apply_text())
+            layout.addWidget(btn("Toggle maximized view", self.zoom))
+        elif key == "Power":
+            batteries = list(Path("/sys/class/power_supply").glob("BAT*/capacity"))
+            card(
+                "Power supply",
+                ", ".join(b.read_text().strip() + "% battery" for b in batteries)
+                or "No battery reported by this system.",
+            )
+            from PySide6.QtWidgets import QCheckBox
+
+            inhibit = QCheckBox("Prevent automatic sleep during this session")
+            inhibit.setChecked(self.inhibitor is not None)
+            inhibit.toggled.connect(self.awake)
+            layout.addWidget(inhibit)
+            note(
+                "Requests a system sleep inhibitor while ORYON runs. Closing a laptop lid may still trigger suspend."
+            )
+            if os.getenv("ORYON_SHELL"):
+                layout.addWidget(btn("Restart and shutdown options", self.control))
+        elif key == "Storage":
+            for path, title in [("/", "System"), (str(Path.home()), "Home")]:
+                disk = shutil.disk_usage(path)
+                box = card(
+                    title,
+                    f"{disk.free / 2**30:.1f} GiB free of {disk.total / 2**30:.1f} GiB   ·   {path}",
+                )
+                meter = QProgressBar()
+                meter.setValue(round(disk.used * 100 / disk.total))
+                box.addWidget(meter)
+            note("System and home may share the same volume.")
+            layout.addLayout(
+                row(
+                    btn("Home folder", lambda: self.files(Path.home())),
+                    btn("Server data", lambda: self.files(core.HOME)),
+                    btn("Backup folder", lambda: self.files(core.BACKUPS)),
+                )
+            )
+        elif key == "Updates":
+
+            def install():
+                if any(
+                    core.state(n) not in ("Stopped", "Failed") for n in core.names()
+                ):
+                    return QMessageBox.warning(
+                        self,
+                        "Stop servers first",
+                        "Stop active game servers before upgrading system packages.",
+                    )
+                self.admin("Upgrade Debian", system.UPGRADE)
+
+            actions = [btn("Check Debian updates", lambda: self.check_apt(), "primary")]
+            actions[0].setShortcut("Alt+C")
+            status = "Refresh the Debian package index to check for system updates."
+            packages = []
+            if self.apt_result:
+                stamp, summary, packages = self.apt_result
+                status = f"Checked at {stamp}   ·   {summary}"
+                if packages:
+                    actions.append(btn("Review and install", install))
+            elif self.apt_error:
+                status = self.apt_error
+                actions.append(
+                    btn(
+                        "Retry in Terminal",
+                        lambda: self.admin("Refresh Debian", system.REFRESH),
+                    )
+                )
+            for action in actions:
+                action.setEnabled(not self.admin_task)
+            card("Debian system packages", status, *actions)
+            if packages:
+                note(
+                    ", ".join(packages[:14])
+                    + (" …" if len(packages) > 14 else "")
+                    + ". Confirm the final list in Terminal."
+                )
+            if system.persistent():
+                note(
+                    "Package changes are saved. Updating the boot kernel requires a new boot image."
+                )
+            elif system.live():
+                note(
+                    "Live session. Package changes last until power-off. Use a newer image for permanent OS upgrades."
+                )
+            if Path("/run/reboot-required").exists():
+                note("A system restart is required. Save your data first.")
+
+    def apply_text(self):
+        from .visual import STYLE
+
+        QApplication.instance().setStyleSheet(
+            STYLE.replace("font:14px", "font:16px")
+            if updates.flag("large-text")
+            else STYLE
+        )
