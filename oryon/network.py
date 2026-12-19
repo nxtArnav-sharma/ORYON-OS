@@ -63,7 +63,7 @@ def download(url, output, algorithm=None, digest=None):
         os.link(f, output)
 
 
-def resolve(software, version):
+def resolve(software, version, experimental=False):
     v = quote(version, safe="")
     if software in ("Vanilla", "Snapshots"):
         manifest = get(
@@ -86,7 +86,12 @@ def resolve(software, version):
             f"https://fill.papermc.io/v3/projects/{software.lower()}/versions/{v}/builds"
         )
         item = next((x for x in items if x["channel"] == "STABLE"), None)
-        c.check(item, "No stable build. Supply a trusted executable JAR.")
+        if not item and items and experimental:
+            item = max(items, key=lambda x: x["id"])
+        c.check(
+            item,
+            "No stable build. You can allow experimental builds or supply a trusted JAR.",
+        )
         f = item["downloads"]["server:default"]
         return f["url"], "sha256", f["checksums"]["sha256"]
     if software == "Fabric":
@@ -132,7 +137,7 @@ def loader_url(software, v):
 
 
 @c.exclusive
-def install(name):
+def install(name, experimental=False):
     cfg = c.config(name)
     c.check(not c.launcher(name), "A launcher is already installed.")
     c.stopped(name)
@@ -161,7 +166,7 @@ def install(name):
         (root / "java-args").write_text(files[0].relative_to(game).as_posix())
         c.launcher(name)
         return
-    url, alg, digest = resolve(cfg["software"], cfg["version"])
+    url, alg, digest = resolve(cfg["software"], cfg["version"], experimental)
     download(url, c.path(name) / "game/server.jar", alg, digest)
 
 

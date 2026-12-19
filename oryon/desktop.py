@@ -262,6 +262,8 @@ class Window(Shell):
         auto = QCheckBox("Install server software after creation")
         auto.setChecked(True)
         f.addRow(auto)
+        experimental = QCheckBox("Allow experimental builds when stable is unavailable")
+        f.addRow(experimental)
         create_button = btn("Create server", d.accept, "primary")
         create_button.setDefault(True)
         f.addRow(row(btn("Cancel", d.reject), create_button))
@@ -270,6 +272,7 @@ class Window(Shell):
             kind = software.currentText()
             auto.setEnabled(not jar.text())
             download = auto.isEnabled() and auto.isChecked()
+            experimental.setVisible(download and kind in ("Folia", "Paper"))
             create_button.setText("Create and install" if download else "Create server")
             error = ""
             if name.text() and not re.fullmatch(
@@ -320,7 +323,7 @@ class Window(Shell):
                 c.create(*args)
                 if download:
                     try:
-                        network.install(args[0])
+                        network.install(args[0], allow_preview)
                     except Exception as e:
                         return str(e)
 
@@ -330,6 +333,7 @@ class Window(Shell):
                     QMessageBox.warning(self, "Installation incomplete", error)
 
             download = auto.isChecked() and not args[-1]
+            allow_preview = experimental.isChecked() and args[1] in ("Folia", "Paper")
             self.work(provision, created)
 
     def refresh(self):
@@ -877,7 +881,10 @@ class Window(Shell):
                         "Download and execute the official installer with your user permissions? This may take several minutes."
                     ):
                         return
-                    self.work(lambda: network.install(n))
+                    allow_preview = cfg["software"] in ("Paper", "Folia") and confirm(
+                        "Allow experimental builds if no stable build exists? Choose No to require stable builds."
+                    )
+                    self.work(lambda: network.install(n, allow_preview))
 
                 layout.addWidget(
                     btn("Install server software", install_server, "primary")

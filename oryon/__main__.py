@@ -31,6 +31,12 @@ def main():
             p.add_argument("--jar")
         if a == "command":
             p.add_argument("line")
+        if a == "install":
+            p.add_argument(
+                "--experimental",
+                action="store_true",
+                help="Allow experimental Paper and Folia builds if no stable build exists",
+            )
         if a == "restore":
             p.add_argument("archive")
     args = parser.parse_args()
@@ -54,7 +60,7 @@ def main():
     if a == "create":
         core.create(n, args.software, args.version, args.port, args.ram, args.jar)
     elif a == "install":
-        network.install(n)
+        network.install(n, args.experimental)
     elif a == "start":
         core.start(n)
     elif a == "restart":
