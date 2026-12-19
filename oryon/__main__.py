@@ -2,13 +2,13 @@
 
 import argparse
 
-from . import core, network, worlds
+from . import core, host, network, vault, worlds
 
 
 def main():
     parser = argparse.ArgumentParser(prog="oryon")
     sub = parser.add_subparsers(dest="action")
-    for a in ("list", "updates", "gui", "selftest"):
+    for a in ("list", "updates", "gui", "selftest", "dashboard"):
         sub.add_parser(a)
     for a in (
         "create",
@@ -20,9 +20,19 @@ def main():
         "command",
         "backup",
         "restore",
+        "snapshot",
+        "clone",
+        "recover",
+        "maintenance",
+        "verify",
     ):
         p = sub.add_parser(a)
         p.add_argument("name")
+        if a in ("clone", "recover"):
+            p.add_argument("target")
+            p.add_argument("--port", required=True, type=int)
+        if a == "maintenance":
+            p.add_argument("--keep", type=int, default=7)
         if a == "create":
             p.add_argument("software", choices=core.TYPES)
             p.add_argument("version")
@@ -41,6 +51,8 @@ def main():
             p.add_argument("archive")
     args = parser.parse_args()
     a = args.action
+    if a == "dashboard":
+        return host.dashboard()
     if a == "selftest":
         from .desktop import smoke
 
@@ -57,6 +69,16 @@ def main():
         print(network.update() or "Up to date")
         return
     n = args.name
+    if a == "snapshot":
+        return print(vault.snapshot(n))
+    if a == "maintenance":
+        return print(vault.maintenance(n, args.keep))
+    if a == "clone":
+        return print(vault.clone(n, args.target, args.port))
+    if a == "recover":
+        return print(vault.recover(n, args.target, args.port))
+    if a == "verify":
+        return print(vault.verify(n), "files verified")
     if a == "create":
         core.create(n, args.software, args.version, args.port, args.ram, args.jar)
     elif a == "install":

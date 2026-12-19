@@ -68,7 +68,7 @@ def entries(source):
                 )
                 if not m.is_dir():
                     yield m.filename, m.file_size, lambda m=m: z.open(m)
-    elif str(source).lower().endswith(".rar"):
+    elif str(source).lower().endswith((".rar", ".7z")):
         from contextlib import nullcontext
 
         import libarchive
@@ -79,14 +79,14 @@ def entries(source):
 
             def read(self, limit):
                 data = next(self.blocks, b"")
-                c.check(len(data) <= limit, "Invalid RAR entry size.")
+                c.check(len(data) <= limit, "Invalid archive entry size.")
                 return data
 
         with libarchive.file_reader(str(source)) as archive:
             for entry in archive:
                 c.check(
                     not entry.linkpath and (entry.isfile or entry.isdir),
-                    "Unsafe RAR member.",
+                    "Unsafe archive member.",
                 )
                 if entry.isfile:
                     yield (
@@ -112,30 +112,7 @@ def restore(name, source):
         temp = Path(d)
         stage = temp / "incoming"
         stage.mkdir()
-        for count, (key, size, reader) in enumerate(entries(source), 1):
-            parts = Path(key).parts
-            c.check(
-                parts
-                and not Path(key).anchor
-                and ".." not in parts
-                and "\\" not in key
-                and ":" not in key
-                and count <= 150000,
-                "Unsafe archive.",
-            )
-            c.check(
-                0 <= size < shutil.disk_usage(d).free - 256 * 1024**2, "Low disk space."
-            )
-            f = stage / key
-            f.parent.mkdir(parents=True, exist_ok=True)
-            with reader() as r, f.open("xb") as w:
-                remaining = size
-                while remaining:
-                    data = r.read(min(remaining, 1024**2))
-                    c.check(data, "Incomplete archive.")
-                    w.write(data)
-                    remaining -= len(data)
-                c.check(not r.read(1), "Invalid archive size.")
+        extract(source, stage)
         levels = [
             f for f in stage.rglob("level.dat") if f.is_file() and f.stat().st_size
         ]
@@ -163,3 +140,30 @@ def restore(name, source):
                 old.rename(live)
             raise
         return previous
+
+
+def extract(source, stage):
+    for count, (key, size, reader) in enumerate(entries(source), 1):
+        parts = Path(key).parts
+        c.check(
+            parts
+            and not Path(key).anchor
+            and ".." not in parts
+            and "\\" not in key
+            and ":" not in key
+            and count <= 150000,
+            "Unsafe archive.",
+        )
+        c.check(
+            0 <= size < shutil.disk_usage(stage).free - 256 * 1024**2, "Low disk space."
+        )
+        f = stage / key
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with reader() as r, f.open("xb") as w:
+            remaining = size
+            while remaining:
+                data = r.read(min(remaining, 1024**2))
+                c.check(data, "Incomplete archive.")
+                w.write(data)
+                remaining -= len(data)
+            c.check(not r.read(1), "Invalid archive size.")

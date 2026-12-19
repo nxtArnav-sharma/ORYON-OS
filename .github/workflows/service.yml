@@ -46,6 +46,11 @@ jobs:
           python3 -m oryon logs Sky | grep hello
           python3 -m oryon logs Sky | grep resumed
           python3 -m oryon list | grep Stopped
+          snapshot=$(python3 -m oryon snapshot Sky)
+          python3 -m oryon verify "$snapshot"
+          python3 -m oryon recover "$snapshot" Restored --port 25567
+          test ! -f "$ORYON_HOME/servers/Restored/game/eula.txt"
+          cmp "$ORYON_HOME/servers/Sky/game/server.jar" "$ORYON_HOME/servers/Restored/game/server.jar"
       - name: Verify optional Playit service without an account
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[test-playit]'))
         run: |

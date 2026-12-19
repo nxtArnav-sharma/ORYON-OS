@@ -35,6 +35,21 @@ OPTIONS = {
     "white-list": ("false", "true"),
     "allow-flight": ("false", "true"),
     "spawn-protection": (16, 0, 1024),
+    "force-gamemode": ("false", "true"),
+    "hardcore": ("false", "true"),
+    "generate-structures": ("true", "false"),
+    "pvp": ("true", "false"),
+    "allow-nether": ("true", "false"),
+    "spawn-animals": ("true", "false"),
+    "spawn-monsters": ("true", "false"),
+    "spawn-npcs": ("true", "false"),
+    "enable-command-block": ("false", "true"),
+    "require-resource-pack": ("false", "true"),
+    "enforce-whitelist": ("false", "true"),
+    "player-idle-timeout": (0, 0, 1440),
+    "max-world-size": (29999984, 1, 29999984),
+    "max-tick-time": (60000, 0, 3600000),
+    "network-compression-threshold": (256, 0, 65535),
 }
 
 
@@ -211,11 +226,15 @@ def start(name):
 
 @exclusive
 def restart(name):
+    stop_wait(name)
+    _start(name)
+
+
+def stop_wait(name):
     command(name, "stop")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if state(name) == "Stopped":
-            _start(name)
             return
         time.sleep(0.5)
     raise RuntimeError(
@@ -227,6 +246,10 @@ def _start(name):
     stopped(name)
     game = path(name) / "game"
     cfg = config(name)
+    from .host import headroom, java
+
+    runtime = java(cfg)
+    headroom(name, cfg)
     args = launcher(name)
     check(args, "Install server software first.")
     check(
@@ -234,6 +257,10 @@ def _start(name):
         and "eula=true" in (game / "eula.txt").read_text().splitlines(),
         "Review and accept the Minecraft EULA first.",
     )
+    log = path(name) / "console.log"
+    check(not log.is_symlink(), "Invalid log file.")
+    if log.exists() and log.stat().st_size > 8 * 1024**2:
+        log.replace(path(name) / "console.previous.log")
     fifo = path(name) / "stdin"
     fifo.unlink(missing_ok=True)
     os.mkfifo(fifo, 0o600)
@@ -250,12 +277,25 @@ def _start(name):
             "NoNewPrivileges=yes",
             "-p",
             "UMask=0077",
+            "-p",
+            "CPUWeight=" + str(int(cfg.get("weight", 100))),
+            "-p",
+            "Restart=" + ("on-failure" if cfg.get("recover") else "no"),
+            "-p",
+            "RestartSec=10",
+            "-p",
+            "StartLimitIntervalSec=300",
+            "-p",
+            "StartLimitBurst=3",
             "/bin/sh",
             "-c",
-            'exec java "$@" nogui <>../stdin >>../console.log 2>&1',
+            'exec "$@" nogui <>../stdin >>../console.log 2>&1',
             "oryon",
+            runtime,
             "-Xms256M",
             f"-Xmx{cfg['ram']}M",
+            "-XX:+ExitOnOutOfMemoryError",
+            "-XX:+UseG1GC",
             *args,
         ],
         check=True,
