@@ -77,6 +77,23 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(spawn.call_args.args[-1], "/usr/bin/passwd")
                 self.assertNotIn("sudo", spawn.call_args.args)
 
+    def test_manage_connections_requests_authorization(self):
+        from PySide6.QtWidgets import QPushButton
+        from oryon.settings_window import SettingsWindow
+
+        panel = SettingsWindow()
+        self.addCleanup(self.dispose, panel)
+        panel.open_section("Network")
+        buttons = panel.scroll.widget().findChildren(QPushButton)
+        with patch("oryon.control_center.subprocess.Popen") as launch:
+            next(b for b in buttons if b.text() == "Manage connections").click()
+            launch.assert_called_once_with(
+                ["foot", "--title", "Manage connections", "sudo", "/usr/bin/nmtui"],
+                start_new_session=True,
+            )
+            panel.admin_timer.stop()
+            panel.admin_task = None
+
     def test_release_offered_without_manager(self):
         from PySide6.QtWidgets import QPushButton
 

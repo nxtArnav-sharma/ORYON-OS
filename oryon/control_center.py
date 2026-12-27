@@ -255,7 +255,10 @@ class ControlCenter:
             card(
                 "Connections",
                 "\n".join(devices) or "No NetworkManager devices detected.",
-                btn("Manage connections", lambda: self.spawn("foot", "nmtui")),
+                btn(
+                    "Manage connections",
+                    lambda: self.admin("Manage connections", ["/usr/bin/nmtui"]),
+                ),
                 go("Refresh", "Network"),
             )
             card(
