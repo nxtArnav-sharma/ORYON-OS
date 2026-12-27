@@ -67,7 +67,6 @@ class Shell(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ORYON OS")
-        self.setWindowIcon(icon("box", "#77faff"))
         self.resize(1280, 800)
         self.setMinimumSize(800, 570)
         self.full = False
@@ -154,9 +153,10 @@ class Shell(QWidget):
         self.top.setParent(self)
         bar.setContentsMargins(12, 0, 12, 0)
         bar.addWidget(Logo(23))
-        brand = button("ORYON OS", self.launcher)
+        brand = button("ORYON OS", lambda: self.control(brand))
         brand.setStyleSheet("font-weight:750")
-        brand.setToolTip("Applications   Ctrl+Space")
+        brand.setToolTip("System menu")
+        brand.setAccessibleName("ORYON OS system menu")
         bar.addWidget(brand)
         bar.addWidget(divider(15))
         self.app_title = button("Server Manager", self.restore_app)
@@ -664,16 +664,20 @@ class Shell(QWidget):
         ):
             host.enter()
 
-    def control(self):
+    def control(self, anchor=None):
         menu = QMenu(self)
-        for key, title in (
+        sections = (
             ("Network", "Network"),
             ("Sound", "Sound"),
             ("Display", "Display"),
             ("Power", "Power"),
             ("System", "System Settings…"),
             ("Updates", "Software updates…"),
-        ):
+        )
+        if anchor is not None:
+            menu.addAction(self.windowIcon(), "Applications\tCtrl+Space", self.launcher)
+            sections = sections[-2:]
+        for key, title in sections:
             if key == "System":
                 menu.addSeparator()
             action = menu.addAction(icon(system.SECTIONS[key], "#9dbaff"), title)
@@ -690,34 +694,23 @@ class Shell(QWidget):
                 )
             menu.addSeparator()
 
-            def power(action):
-                if self.job or self.admin_task:
-                    return QMessageBox.warning(
-                        self, "Please wait", "An operation is running."
-                    )
-                if (
-                    QMessageBox.question(
-                        self,
-                        "End session?",
-                        "Save open files first. Stop active servers cleanly and continue?"
-                        if not system.live() or system.persistent()
-                        else "Unsaved live data will be lost. Continue?",
-                    )
-                    == QMessageBox.Yes
-                ):
+            from .power_ui import actions
 
-                    def shutdown():
-                        from . import hotkeys
-
-                        for n in c.names():
-                            if c.state(n) == "Running":
-                                c.exclusive(c.stop_wait)(n)
-                            c.stopped(n)
-                        hotkeys.power(action)
-
-                    self.work(shutdown)
-
-            menu.addAction("Restart…", lambda: power("reboot"))
-            menu.addAction("Shut down…", lambda: power("poweroff"))
-        menu.exec(self.cursor().pos())
+            for key, title, symbol in actions():
+                menu.addAction(
+                    symbol,
+                    title,
+                    lambda checked=False, act=key: self.request_power(act),
+                )
+        menu.exec(
+            anchor.mapToGlobal(anchor.rect().bottomLeft())
+            if anchor
+            else self.cursor().pos()
+        )
         menu.deleteLater()
+
+    def request_power(self, action):
+        from .power_ui import ask
+
+        parent = self.settings if self.settings.isVisible() else self
+        ask(parent, action, lambda: self.job or self.admin_task)

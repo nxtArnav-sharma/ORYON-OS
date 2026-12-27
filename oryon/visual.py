@@ -153,8 +153,13 @@ class Logo(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
+        self.draw(p, self.width())
+        p.end()
+
+    @staticmethod
+    def draw(p, size):
         p.setRenderHint(QPainter.Antialiasing)
-        p.scale(self.width() / 44, self.height() / 44)
+        p.scale(size / 44, size / 44)
         p.translate(22, 22)
         p.rotate(-23)
         p.setPen(QPen(QColor(AQUA), 2.5))
@@ -173,7 +178,6 @@ class Logo(QWidget):
         ]:
             path.quadTo(a, b, x, y)
         p.drawPath(path)
-        p.end()
 
 
 class Landscape(QWidget):

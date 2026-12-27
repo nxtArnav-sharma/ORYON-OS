@@ -8,6 +8,9 @@ from . import core, host, network, vault, worlds
 def main():
     parser = argparse.ArgumentParser(prog="oryon")
     sub = parser.add_subparsers(dest="action")
+    power_cmd = sub.add_parser("power-session")
+    power_cmd.add_argument("operation", choices=("reboot", "poweroff"))
+    power_cmd.add_argument("servers", nargs="*")
     for a in (
         "list",
         "updates",
@@ -61,6 +64,10 @@ def main():
             p.add_argument("archive")
     args = parser.parse_args()
     a = args.action
+    if a == "power-session":
+        from . import power
+
+        return power.session(args.operation, args.servers)
     if a == "protect":
         return host.protect()
     if a == "dashboard":

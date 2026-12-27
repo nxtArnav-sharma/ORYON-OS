@@ -34,6 +34,60 @@ class SettingsTests(unittest.TestCase):
         widget.deleteLater()
         self.app.processEvents()
 
+    def test_power_controls(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPushButton
+        from oryon import power_ui
+        from oryon.settings_window import SettingsWindow
+
+        with patch.dict(os.environ, ORYON_SHELL="1"):
+            panel = SettingsWindow()
+            self.addCleanup(self.dispose, panel)
+            panel.open_section("Power")
+            buttons = {b.text(): b for b in panel.findChildren(QPushButton)}
+            for op, title, icon in power_ui.actions():
+                self.assertFalse(icon.isNull())
+                self.assertFalse(buttons[title].icon().isNull())
+                with (
+                    patch.object(panel, "work") as work,
+                    patch.object(power_ui, "confirm", return_value=False) as ask,
+                ):
+                    buttons[title].click()
+                    work.call_args.args[1]([])
+                    self.assertEqual(work.call_count, 1)
+                    self.assertEqual(ask.call_args.args[1], op)
+                defaults = []
+
+                def dismiss():
+                    dialog = self.app.activeModalWidget()
+                    defaults.extend(
+                        b.text()
+                        for b in dialog.findChildren(QPushButton)
+                        if b.isDefault()
+                    )
+                    dialog.reject()
+
+                QTimer.singleShot(10, dismiss)
+                self.assertFalse(power_ui.confirm(panel, op, ["Survival"]))
+                self.assertEqual(defaults, ["Cancel"])
+
+    def test_native_icon_registration(self):
+        from oryon import identity
+
+        with tempfile.TemporaryDirectory() as path:
+            data = Path(path)
+            name = "org.oryonos.Desktop"
+            tile = identity.artwork(False)
+            identity.register(data, name, "ORYON OS", "gui", tile)
+            entry = data / "applications" / (name + ".desktop")
+            self.assertIn("Icon=" + name, entry.read_text())
+            self.assertTrue(
+                (data / "icons/hicolor/128x128/apps" / (name + ".png")).is_file()
+            )
+            entry.write_text("custom")
+            identity.register(data, name, "ORYON OS", "gui", tile)
+            self.assertEqual(entry.read_text(), "custom")
+
     def test_desktop_routes_preserve_hidden_manager(self):
         from oryon.desktop import Window
 

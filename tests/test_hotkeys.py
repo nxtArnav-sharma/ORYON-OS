@@ -2,7 +2,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import call, patch
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from oryon import hotkeys as h
@@ -79,26 +79,3 @@ class HardwareTests(unittest.TestCase):
         run.side_effect = [RuntimeError("No master"), "pvolume pswitch [70%] [on]"]
         self.assertEqual(h.sound(), (70, False))
         run.assert_called_with("amixer", "get", "Speaker")
-
-    @patch.object(h, "_run")
-    def test_power(self, run):
-        with self.assertRaises(ValueError):
-            h.power("halt")
-        run.assert_not_called()
-        run.side_effect = [RuntimeError("Call to Reboot failed: Access denied"), ""]
-        h.power("reboot")
-        cmd = (
-            "/usr/bin/systemctl",
-            "--no-ask-password",
-            "--check-inhibitors=yes",
-            "reboot",
-        )
-        self.assertEqual(
-            run.call_args_list,
-            [call(*cmd, timeout=30), call("/usr/bin/lxqt-sudo", *cmd, timeout=120)],
-        )
-        run.reset_mock()
-        run.side_effect = RuntimeError("Shutdown inhibited")
-        with self.assertRaises(RuntimeError):
-            h.power("poweroff")
-        self.assertEqual(run.call_count, 1)

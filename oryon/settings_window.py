@@ -32,7 +32,11 @@ SECTIONS = {
     "Network": ("Network", "#2083e8", "wifi wi-fi ethernet internet bluetooth"),
     "Sound": ("Sound", "#dd5864", "volume audio startup chime mute"),
     "Display": ("Display", "#675bd1", "resolution wallpaper brightness text motion"),
-    "Power": ("Power", "#26a65f", "battery sleep energy hosting"),
+    "Power": (
+        "Power",
+        "#26a65f",
+        "battery sleep energy hosting restart reboot shutdown shut down",
+    ),
     "Storage": ("Storage", "#d9872d", "disk space files backups"),
     "Updates": ("Software Update", "#3779dc", "github desktop debian updates upgrade"),
 }

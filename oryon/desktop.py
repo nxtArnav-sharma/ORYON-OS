@@ -1129,7 +1129,10 @@ class Window(ManagerTools, Shell):
 
 
 def run(settings_only=False):
-    app = QApplication(sys.argv)
+    from .identity import configure
+
+    app = QApplication(["oryon", *sys.argv[1:]])
+    configure(app, settings_only)
     app.setStyleSheet(STYLE)
     if settings_only:
         from .settings_window import SettingsWindow

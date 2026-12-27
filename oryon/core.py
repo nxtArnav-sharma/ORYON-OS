@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
@@ -156,21 +157,27 @@ def stopped(name):
     )
 
 
+@contextmanager
+def server_lock(name):
+    with (path(name) / ".lock").open("a") as lock:
+        if os.name == "posix":
+            import fcntl
+
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(
+                    "Server already has an operation in progress."
+                ) from exc
+        yield
+
+
 def exclusive(fn):
     """Serialize starts, installs and restore operations across GUI and CLI."""
 
     @wraps(fn)
     def guarded(name, *args, **kwargs):
-        with (path(name) / ".lock").open("a") as lock:
-            if os.name == "posix":
-                import fcntl
-
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as exc:
-                    raise ValueError(
-                        "Server already has an operation in progress."
-                    ) from exc
+        with server_lock(name):
             return fn(name, *args, **kwargs)
 
     return guarded

@@ -499,9 +499,21 @@ class ControlCenter:
                 layout.addWidget(
                     btn("Enter Hosting Mode", self.desktop.hosting_mode, "primary")
                 )
-                layout.addWidget(
-                    btn("Restart and shutdown options", self.desktop.control)
-                )
+            if os.getenv("ORYON_SHELL"):
+                from .power_ui import actions, ask
+
+                def request_power(action):
+                    if self.desktop:
+                        self.desktop.request_power(action)
+                    else:
+                        ask(self, action, self.busy_action)
+
+                buttons = []
+                for op, title, symbol in actions():
+                    button = btn(title, lambda op=op: request_power(op))
+                    button.setIcon(symbol)
+                    buttons.append(button)
+                layout.addLayout(row(*buttons))
         elif key == "Storage":
             for path, title in [("/", "System"), (str(Path.home()), "Home")]:
                 disk = shutil.disk_usage(path)

@@ -138,26 +138,6 @@ def brightness(delta=0):
     raise RuntimeError("No laptop backlight detected.")
 
 
-def power(action):
-    """Request normal shutdown, prompting through P3's graphical sudo helper if needed."""
-    if action not in ("reboot", "poweroff"):
-        raise ValueError("Unsupported power action.")
-    cmd = ("/usr/bin/systemctl", "--no-ask-password", "--check-inhibitors=yes", action)
-    try:
-        _run(*cmd, timeout=30)
-    except RuntimeError as exc:
-        if not any(
-            msg in str(exc).lower()
-            for msg in (
-                "access denied",
-                "authentication is required",
-                "permission denied",
-            )
-        ):
-            raise
-        _run("/usr/bin/lxqt-sudo", *cmd, timeout=120)
-
-
 def _bindings():
     from xml.etree import ElementTree as ET
 
