@@ -28,6 +28,14 @@ def _files(root):
         c.check(not item.is_symlink(), "Linked metadata.")
         if item.is_file():
             yield item
+    for tree in (game, root / "worlds"):
+        c.check(not tree.is_symlink(), "Linked world store.")
+        if not tree.exists():
+            continue
+        yield from walk(tree, fail)
+
+
+def walk(game, fail):
     for folder, dirs, files in os.walk(game, onerror=fail):
         for name in dirs + files:
             item = Path(folder) / name
@@ -61,7 +69,7 @@ def verify(file):
         )
         for key, digest in files.items():
             c.check(
-                (key in EXTRAS or key.startswith("game/"))
+                (key in EXTRAS or key.startswith(("game/", "worlds/")))
                 and ".." not in Path(key).parts
                 and "\\" not in key
                 and ":" not in key,

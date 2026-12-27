@@ -171,7 +171,16 @@ def enter():
         os.environ.get("ORYON_SHELL") and shutil.which("foot"),
         "Requires the ORYON desktop.",
     )
-    # Replace the Qt process so its graphics buffers and Python heap are released.
+    if os.getenv("ORYON_TTY") and os.getenv("LABWC_PID"):
+        marker = Path(os.environ["XDG_RUNTIME_DIR"]) / "oryon-hosting"
+        updates.atomic(marker, "1")
+        try:
+            subprocess.run(["labwc", "--exit"], check=True, timeout=10)
+        except Exception:
+            marker.unlink(missing_ok=True)
+            raise
+        return
+    # Older images have no TTY supervisor. Release Qt and retain the compositor.
     os.execl(
         "/bin/sh",
         "sh",

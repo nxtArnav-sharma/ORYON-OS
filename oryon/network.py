@@ -213,7 +213,9 @@ def search(name, query, provider, kind="Automatic"):
         "Choose a server with mod or plugin support.",
     )
     if provider == "CurseForge":
-        raise ValueError("CurseForge downloads are pending provider approval.")
+        from . import curseforge
+
+        return curseforge.search(name, query)
     facets = [
         ["versions:" + version],
         ["categories:" + loader],

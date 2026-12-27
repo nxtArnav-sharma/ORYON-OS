@@ -1,7 +1,7 @@
 #!/bin/sh
 # The graphical session starts after the kernel has handed off to Wayland.
 export QT_QPA_PLATFORM=wayland
-if [ ! -f "$HOME/.config/oryon/skip-intro" ]; then
+if [ -z "${ORYON_RETURN:-}" ] && [ ! -f "$HOME/.config/oryon/skip-intro" ]; then
   sound=48
   [ ! -f "$HOME/.config/oryon/mute" ] || sound=0
   timeout 12 mpv --no-config --no-input-default-bindings --input-conf=/dev/null --no-osc --no-osd-bar --fullscreen --vo=wlshm --ao=alsa,null --volume="$sound" --really-quiet /opt/oryon/startup.mp4 || :

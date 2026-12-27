@@ -24,7 +24,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QPushButton,
     QSizePolicy,
@@ -32,44 +31,57 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import updates
+
 AQUA = "#71f4ff"
 TEXT = "#f4f6ff"
 MUTED = "#b1b9ce"
 STYLE = """
-QWidget { color:#f3f5ff; font:14px 'Inter','Segoe UI','Arial'; background:transparent;}
-QWidget#glassfree,QDialog,QMessageBox,QMenu,QAbstractItemView,QComboBox QAbstractItemView {background:#191d27;}
-QFrame#window {background:#171b24;border:1px solid #495265;border-radius:14px;}
-QFrame#bar {background:#202530;border-top-left-radius:14px;border-top-right-radius:14px;border-bottom:1px solid #3b4150;}
-QFrame#dock {background:#171c29;border:1px solid #515775;border-radius:18px;}
-QFrame#top {background:#101420;}
-QFrame#sidebar {background:#141822;border-right:1px solid #303745;border-bottom-left-radius:14px;}
-QFrame#card {background:#1d222e;border:1px solid #3a4353;border-radius:10px;}
-QFrame#panel {background:#212838;border:1px solid #46516b;border-radius:12px;}
-QLabel#heading {font-size:26px;font-weight:700;}
-QLabel#section {font-size:19px;font-weight:650;}
-QLabel#brand {font-size:23px;font-weight:750;letter-spacing:1px;}
+QWidget {color:#f5f6fc; font:14px 'Inter','Segoe UI','DejaVu Sans'; background:transparent;}
+QWidget#glassfree,QDialog,QMessageBox,QMenu,QAbstractItemView,QComboBox QAbstractItemView {background:#20232e;}
+QFrame#window {background:#191c25;border:1px solid #60677b;border-radius:15px;}
+QFrame#bar {background:#272a36;border-top-left-radius:14px;border-top-right-radius:14px;border-bottom:1px solid #383d4c;}
+QFrame#dock {background:#212532;border:1px solid #696e85;border-radius:20px;}
+QFrame#top {background:#121522;border-bottom:1px solid #2e3244;}
+QFrame#sidebar {background:#20232e;border-right:1px solid #383c4b;border-bottom-left-radius:14px;}
+QFrame#divider {background:#4a4e5e;}
+QFrame#card {background:#222631;border:1px solid #3b4151;border-radius:12px;}
+QFrame#panel {background:#292d3a;border:1px solid #494f62;border-radius:12px;}
+QLabel#heading {font-size:27px;font-weight:700;}
+QLabel#section {font-size:19px;font-weight:600;}
+QLabel#brand {font-size:21px;font-weight:750;letter-spacing:1px;}
+QLabel#caption {font-size:14px;font-weight:600;}
+QLabel#group {font-size:12px;color:#acb3c8;font-weight:600;padding-left:8px;}
 QLabel#hint {color:#b1b9ce;font-size:13px;}
 QLabel#value {font-size:18px;font-weight:650;}
 QLabel#muted {font-size:12px;color:#a1acc5;}
 QLabel#ok {color:#60efaf;font-weight:600;}
 QLabel#error {color:#ff8e96;}
 QPushButton,QComboBox,QLineEdit,QSpinBox,QListWidget,QPlainTextEdit {
-background:#232939;border:1px solid #414b61;border-radius:7px;padding:8px 11px;selection-background-color:#46549b;}
-QPushButton {font-weight:500;}
+background:#1a1d26;border:1px solid #474d5e;border-radius:8px;padding:8px 11px;selection-background-color:#46549b;}
+QPushButton,QComboBox {font-weight:500;background:#343847;border-color:#4b5060;}
 QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QPlainTextEdit:focus {border:1px solid #72d6f1;}
-QPushButton:hover,QMenu::item:selected {background:#323c55;}
+QPushButton:hover {background:#42485c;}
 QPushButton:pressed {background:#445177;}
 QPushButton#primary {background:#74f2fb;color:#07151e;border:1px solid #7cf8ff;font-weight:650;padding:8px 16px;}
 QPushButton#primary:hover {background:#acfaff;}
 QPushButton#primary:pressed {background:#39bfd0;}
-QPushButton#nav,QPushButton#toplink {text-align:left;padding:10px 11px;background:transparent;border:0;}
+QPushButton#nav,QPushButton#toplink {text-align:left;padding:8px 10px;background:transparent;border:0;}
 QPushButton#toplink {padding:3px 6px;font-size:13px;}
 QPushButton#nav:hover,QPushButton#toplink:hover {background:#2b3449;}
-QPushButton#nav:checked,QPushButton:checked {background:#44549b;color:#ffffff;}
+QPushButton#nav:checked,QPushButton:checked {background:#495dc1;color:#ffffff;}
+QPushButton:focus {border:1px solid #8eacff;}
 QPushButton:disabled {color:#8891ac;}
 QPushButton#primary:disabled {background:#263445;color:#78869c;border-color:#37465c;}
 QPlainTextEdit {font:13px 'DejaVu Sans Mono','Consolas';background:#0e121b;color:#cae6ef;}
-QListWidget::item,QMenu::item {padding:8px 14px;}
+QMenu {padding:5px;border:1px solid #505469;}
+QMenu::item {padding:6px 21px 6px 9px;border-radius:6px;}
+QMenu::item:selected {background:#465fc1;color:white;}
+QMenu::separator {height:1px;background:#464a58;margin:5px 9px;}
+QListWidget::item {padding:8px 14px;}
+QSlider::groove:horizontal {height:6px;border-radius:3px;background:#434958;}
+QSlider::sub-page:horizontal {background:#9caeff;border-radius:3px;}
+QSlider::handle:horizontal {width:16px;background:white;border-radius:8px;margin:-5px 0;}
 QListWidget::item:selected {background:#44549b;}
 QScrollArea,QScrollArea>QWidget>QWidget {border:0;background:transparent;}
 QScrollBar:vertical {width:7px; background:transparent;}
@@ -98,9 +110,10 @@ def pix(name, color=TEXT, size=24):
         )
         if not pm.loadFromData(svg.encode(), "SVG"):
             # Minimal Qt installs may omit the SVG image format plugin.
-            pm.loadFromData(
-                files("oryon").joinpath("assets", name + ".png").read_bytes()
-            )
+            bitmap = files("oryon").joinpath("assets", name + ".png")
+            if not bitmap.is_file():
+                return pm
+            pm.loadFromData(bitmap.read_bytes())
             p = QPainter(pm)
             p.setCompositionMode(QPainter.CompositionMode_SourceIn)
             p.fillRect(pm.rect(), QColor(color))
@@ -121,12 +134,16 @@ def frame(name="card", vertical=False, pad=14, gap=10):
     return w, box
 
 
-def shadow(w):
-    effect = QGraphicsDropShadowEffect(w)
-    effect.setOffset(0, 6)
-    effect.setBlurRadius(22)
-    effect.setColor(QColor(0, 0, 0, 108))
-    w.setGraphicsEffect(effect)
+def shadow(p, rect, radius=15):
+    """Draw beneath opaque surfaces without blurring the entire widget tree."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    for i in range(12, 0, -1):
+        p.setBrush(QColor(0, 0, 12, 3 + (12 - i) * 2))
+        bounds = QRectF(rect).translated(0, 5).adjusted(-i, -i, i, i)
+        p.drawRoundedRect(bounds, radius + i, radius + i)
+    p.restore()
 
 
 class Logo(QWidget):
@@ -188,13 +205,99 @@ class Landscape(QWidget):
         p.end()
 
 
+def _tile(p, art):
+    """Paint a 48-point app mark over the dock tile."""
+    if art == "block":
+        # Isometric grass block. Keep the facets sharp at small dock sizes.
+        p.setPen(Qt.NoPen)
+        for color, points in (
+            ("#aaf084", [(5, 14), (24, 5), (43, 14), (24, 23)]),
+            ("#b5794d", [(5, 14), (24, 23), (24, 44), (5, 35)]),
+            ("#7f4a35", [(24, 23), (43, 14), (43, 35), (24, 44)]),
+            (
+                "#75c44b",
+                [
+                    (5, 14),
+                    (24, 23),
+                    (24, 30),
+                    (14, 25),
+                    (14, 29),
+                    (9, 26),
+                    (9, 22),
+                    (5, 20),
+                ],
+            ),
+            (
+                "#469439",
+                [
+                    (24, 23),
+                    (43, 14),
+                    (43, 21),
+                    (38, 23),
+                    (38, 27),
+                    (33, 30),
+                    (33, 26),
+                    (24, 30),
+                ],
+            ),
+        ):
+            face = QPainterPath()
+            face.moveTo(*points[0])
+            for point in points[1:]:
+                face.lineTo(*point)
+            p.fillPath(face, QColor(color))
+    elif art == "folder":
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#c5f7ff"))
+        p.drawRoundedRect(QRectF(6, 10, 15, 9), 3, 3)
+        p.drawRoundedRect(QRectF(6, 13, 36, 24), 3, 3)
+        folder = QLinearGradient(0, 16, 0, 38)
+        folder.setColorAt(0, QColor("#88edff"))
+        folder.setColorAt(1, QColor("#4db2ff"))
+        p.setBrush(folder)
+        p.drawRoundedRect(QRectF(6, 16, 36, 22), 3, 3)
+    elif art == "compass":
+        p.translate(24, 24)
+        p.rotate(-32)
+        p.setPen(QPen(QColor("#d7c6ff"), 2.4))
+        p.setBrush(QColor("#ad71ff"))
+        p.drawEllipse(QRectF(-14, -14, 28, 28))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#faf8ff"), 2.6))
+        p.drawArc(QRectF(-22, -6, 44, 12), -48 * 16, 276 * 16)
+    elif art == "network":
+        p.setPen(Qt.NoPen)
+        for x, color in [
+            (7, "#4bd4d4"),
+            (10, "#007486"),
+            (13, "#0b4257"),
+            (16, "#0b1a31"),
+        ]:
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(QRectF(x, x, 48 - x * 2, 40 - x), 23 - x, 23 - x)
+        p.setPen(QPen(QColor("#ccf9ff"), 1.5))
+        p.drawLine(21, 29, 11, 44)
+        p.drawLine(27, 29, 37, 44)
+        for i in (0, 2, 5, 9):
+            p.drawLine(20 - i, 30 + i, 28 + i, 30 + i)
+    else:
+        if art == "activity":
+            p.setPen(QPen(QColor(100, 234, 240, 35), 0.75))
+            for i in range(8, 41, 8):
+                p.drawLine(6, i, 42, i)
+                p.drawLine(i, 6, i, 42)
+        p.drawPixmap(
+            7, 7, 34, 34, pix(art, "#74ffec" if art == "activity" else "#ffffff", 36)
+        )
+
+
 class DockIcon(QPushButton):
     def __init__(self, art, title, start, finish, fn):
         super().__init__()
         self.setToolTip(title)
         self.setAccessibleName(title)
         self.art, self.start, self.finish = art, start, finish
-        self.setFixedSize(56, 58)
+        self.setFixedSize(56, 62)
         self.setCursor(Qt.PointingHandCursor)
         self.clicked.connect(lambda: fn())
         self.shift = 0
@@ -209,6 +312,9 @@ class DockIcon(QPushButton):
 
     def slide(self, x):
         self.anim.stop()
+        if updates.flag("reduced-motion"):
+            self.move_icon(0)
+            return
         self.anim.setStartValue(float(self.shift))
         self.anim.setEndValue(float(x))
         self.anim.start()
@@ -224,6 +330,13 @@ class DockIcon(QPushButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        if self.property("active"):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#eef1ff"))
+            p.drawEllipse(QRectF(26, 56, 4, 4))
+        if self.hasFocus() and self.window().isActiveWindow():
+            p.setPen(QPen(QColor("#85d8ff"), 2))
+            p.drawRoundedRect(QRectF(2, 2, 52, 52), 15, 15)
         s = 46 + 6 * self.shift - 3 * self.isDown()
         p.translate((56 - s) / 2, (56 - s) / 2 - 2 * self.shift)
         p.scale(s / 48, s / 48)
@@ -233,26 +346,7 @@ class DockIcon(QPushButton):
         p.setBrush(QBrush(grad))
         p.setPen(QPen(QColor(255, 255, 255, 54), 1))
         p.drawRoundedRect(QRectF(1, 1, 46, 46), 11, 11)
-        if self.art == "block":
-            import random
-
-            r = random.Random(142)
-            for y in range(8):
-                for x in range(8):
-                    color = r.choice(
-                        ["#7ec84a", "#50aa2c", "#699f2c", "#98d73b"]
-                        if y < 3 or y == 3 and x % 3 == 1
-                        else ["#905d3e", "#75452d", "#ae7951", "#613e32"]
-                    )
-                    p.fillRect(4 + 5 * x, 4 + 5 * y, 5, 5, QColor(color))
-        else:
-            p.drawPixmap(
-                9,
-                9,
-                30,
-                30,
-                pix(self.art, "#74ffec" if self.art == "activity" else "#ffffff", 32),
-            )
+        _tile(p, self.art)
         p.end()
 
 

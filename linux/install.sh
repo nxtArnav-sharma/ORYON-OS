@@ -12,6 +12,7 @@ install -m644 oryon/*.py /opt/oryon/oryon/
 cp -R oryon/assets /opt/oryon/oryon/
 install -m644 linux/release.pub linux/launch.py linux/startup.mp4 /opt/oryon/
 install -m755 linux/session /opt/oryon/session
+install -m755 linux/console-session /opt/oryon/console-session
 install -m644 LICENSE NOTICE /opt/oryon/
 install -m755 linux/oryon /usr/local/bin/oryon
 install -m644 linux/oryon.desktop /usr/share/applications/

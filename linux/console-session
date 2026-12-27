@@ -1,0 +1,17 @@
+#!/bin/sh
+# A tty1 login owns this loop. Child desktops can exit without logging out the host.
+set -eu
+umask 077
+: "${XDG_RUNTIME_DIR:?A systemd login session is required}"
+flag="$XDG_RUNTIME_DIR/oryon-hosting"
+rm -f -- "$flag"
+export ORYON_TTY=1
+export WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu
+export XDG_SESSION_TYPE=wayland
+while :; do
+    labwc 2>"$HOME/oryon-session.log" || exit 1
+    [ -f "$flag" ] || break
+    rm -f -- "$flag"
+    /usr/local/bin/oryon dashboard || :
+    export ORYON_RETURN=1
+done

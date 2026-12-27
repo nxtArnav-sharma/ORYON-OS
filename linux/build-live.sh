@@ -21,6 +21,9 @@ wpasupplicant
 firmware-iwlwifi
 firmware-realtek
 labwc
+dosfstools
+lxqt-sudo
+polkitd
 brightnessctl
 wdisplays
 wlr-randr
@@ -62,9 +65,7 @@ mkdir -p /etc/skel/.config/labwc
 echo '/opt/oryon/session &' > /etc/skel/.config/labwc/autostart
 cat >> /etc/skel/.profile <<'LOGIN'
 if [ "$(tty)" = /dev/tty1 ]; then
-    export WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu
-    export XDG_SESSION_TYPE=wayland
-    exec labwc 2>"$HOME/oryon-session.log"
+    exec /opt/oryon/console-session
 fi
 LOGIN
 EOF

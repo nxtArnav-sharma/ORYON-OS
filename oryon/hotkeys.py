@@ -1,0 +1,267 @@
+"""Labwc media keys and session controls for ORYON laptops.
+
+The key handler runs on demand with the standard library alone. The existing
+desktop displays its feedback, so an idle session needs no extra process.
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+BACKLIGHT = Path("/sys/class/backlight")
+KEYS = {
+    "XF86AudioRaiseVolume": "up",
+    "XF86AudioLowerVolume": "down",
+    "XF86AudioMute": "mute",
+    "XF86AudioMicMute": "mic",
+    "XF86MonBrightnessUp": "bright",
+    "XF86MonBrightnessDown": "dim",
+}
+
+
+def _run(*cmd, timeout=3):
+    try:
+        p = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{cmd[0]} timed out.") from exc
+    if p.returncode:
+        raise RuntimeError(
+            (p.stderr.strip() or p.stdout.strip() or f"{cmd[0]} failed")[-400:]
+        )
+    return p.stdout
+
+
+def _mixer(mic=False):
+    # The first card can be HDMI with no adjustable volume.
+    cards = [()] + [
+        ("-c", card.name[4:])
+        for card in sorted(Path("/proc/asound").glob("card[0-9]*"))
+    ]
+    for card in cards:
+        for control in ("Capture", "Mic") if mic else ("Master", "Speaker", "PCM"):
+            try:
+                data = _run("amixer", *card, "get", control)
+            except RuntimeError:
+                continue
+            if mic and "cswitch" in data:
+                return card, control, data
+            if not mic and "pvolume" in data:
+                return card, control, data
+    raise RuntimeError("No microphone switch." if mic else "No adjustable ALSA output.")
+
+
+def _level(data):
+    match = re.search(r"\[(\d+)%\]", data)
+    return (int(match[1]) if match else None, "[off]" in data)
+
+
+def sound():
+    try:
+        return _level(_mixer()[2])
+    except (OSError, RuntimeError):
+        return None, False
+
+
+def audio(action):
+    """Adjust the selected ALSA output or toggle capture on the local input."""
+    card, control, data = _mixer(action == "mic")
+    if action == "mute" and "pswitch" not in data:
+        raise RuntimeError(f"{control} does not support mute.")
+    if isinstance(action, int) and 0 <= action <= 100:
+        args = (f"{action}%",)
+    else:
+        args = {
+            "mute": ("toggle",),
+            "mic": ("toggle",),
+            "down": ("5%-",),
+            "up": ("5%+",),
+        }[action]
+        if action == "up" and "pswitch" in data:
+            args += ("unmute",)
+    return _level(_run("amixer", *card, "set", control, *args))
+
+
+def brightness(delta=0):
+    """Use the active seat's login1 interface, including on P3 without brightnessctl."""
+    for device in sorted(
+        BACKLIGHT.glob("*"), key=lambda p: (p.name.startswith("acpi_video"), p.name)
+    ):
+        try:
+            maximum = int((device / "max_brightness").read_text())
+            current = int((device / "brightness").read_text())
+        except (OSError, ValueError):
+            continue
+        if maximum < 1:
+            continue
+        if delta:
+            step = max(1, round(abs(delta) * maximum / 100))
+            floor = max(1, round(maximum * 0.05))
+            current = max(floor, min(maximum, current + (step if delta > 0 else -step)))
+            try:
+                _run(
+                    "busctl",
+                    "--system",
+                    "call",
+                    "org.freedesktop.login1",
+                    "/org/freedesktop/login1/session/self",
+                    "org.freedesktop.login1.Session",
+                    "SetBrightness",
+                    "ssu",
+                    "backlight",
+                    device.name,
+                    str(current),
+                )
+            except (OSError, RuntimeError) as exc:
+                try:
+                    _run(
+                        "brightnessctl",
+                        "-c",
+                        "backlight",
+                        "-d",
+                        device.name,
+                        "set",
+                        str(current),
+                    )
+                except (OSError, RuntimeError):
+                    raise exc
+        return round(current * 100 / maximum)
+    raise RuntimeError("No laptop backlight detected.")
+
+
+def power(action):
+    """Request normal shutdown, prompting through P3's graphical sudo helper if needed."""
+    if action not in ("reboot", "poweroff"):
+        raise ValueError("Unsupported power action.")
+    cmd = ("/usr/bin/systemctl", "--no-ask-password", "--check-inhibitors=yes", action)
+    try:
+        _run(*cmd, timeout=30)
+    except RuntimeError as exc:
+        if not any(
+            msg in str(exc).lower()
+            for msg in (
+                "access denied",
+                "authentication is required",
+                "permission denied",
+            )
+        ):
+            raise
+        _run("/usr/bin/lxqt-sudo", *cmd, timeout=120)
+
+
+def _bindings():
+    from xml.etree import ElementTree as ET
+
+    root = ET.Element("labwc_config")
+    keyboard = ET.SubElement(root, "keyboard")
+    ET.SubElement(keyboard, "default")
+    for key, action in KEYS.items():
+        bind = ET.SubElement(keyboard, "keybind", key=key)
+        if action in ("mute", "mic"):
+            bind.set("onRelease", "yes")
+        ET.SubElement(
+            bind,
+            "action",
+            name="Execute",
+            command=f"/usr/bin/python3 -IS ~/.config/oryon/media.py {action}",
+        )
+    ET.indent(root)
+    return "<!-- ORYON media keys -->\n" + ET.tostring(root, encoding="unicode") + "\n"
+
+
+def _install(home):
+    from importlib.resources import files
+
+    from .updates import atomic
+
+    config = home / ".config/labwc/rc.xml"
+    helper = home / ".config/oryon/media.py"
+    desired = _bindings()
+    if config.is_symlink() or (config.exists() and config.read_text() != desired):
+        # Never replace an existing custom keyboard, mouse or window configuration.
+        raise RuntimeError(
+            "Custom labwc configuration detected. Existing shortcuts preserved."
+        )
+    source = files("oryon").joinpath("hotkeys.py").read_text(encoding="utf-8")
+    if not helper.is_file() or helper.read_text() != source:
+        atomic(helper, source)
+    if not config.exists():
+        atomic(config, desired)
+        _run("labwc", "--reconfigure")
+
+
+def _feedback_path():
+    return Path(os.environ["XDG_RUNTIME_DIR"]) / "oryon-media"
+
+
+def _hud(window):
+    from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer
+    from PySide6.QtWidgets import QLabel
+
+    event = _feedback_path()
+    event.touch(mode=0o600)
+    watcher = QFileSystemWatcher([str(event)], window)
+    hud = QLabel(window)
+    hud.setAttribute(Qt.WA_TransparentForMouseEvents)
+    hud.setTextFormat(Qt.PlainText)
+    hud.setStyleSheet(
+        "QLabel{background:#182337;color:#f5f9ff;font-size:15px;font-weight:600;"
+        "border:1px solid #44536a;border-radius:19px;padding:9px 22px;}"
+    )
+    hud.hide()
+    timer = QTimer(hud)
+    timer.setSingleShot(True)
+    timer.timeout.connect(hud.hide)
+
+    def display():
+        try:
+            text = event.read_text()[:80]
+        except OSError:
+            return
+        if text:
+            hud.setText(text)
+            hud.adjustSize()
+            hud.move((window.width() - hud.width()) // 2, 54)
+            hud.raise_()
+            hud.show()
+            timer.start(1400)
+
+    watcher.fileChanged.connect(display)
+
+
+def activate(window=None):
+    if not (os.environ.get("ORYON_SHELL") and os.environ.get("LABWC_PID")):
+        return
+    try:
+        _install(Path.home())
+        if window is not None and os.environ.get("XDG_RUNTIME_DIR"):
+            _hud(window)
+    except (OSError, RuntimeError) as exc:
+        print(f"ORYON media keys: {exc}", file=sys.stderr)
+
+
+def _handle(key):
+    if key in ("bright", "dim"):
+        return f"Brightness   {brightness(5 if key == 'bright' else -5)}%"
+    volume, muted = audio(key)
+    if key == "mic":
+        return "Microphone muted" if muted else "Microphone on"
+    return "Sound muted" if muted else f"Volume   {volume}%"
+
+
+if __name__ == "__main__":
+    try:
+        message = _handle(sys.argv[1])
+    except (OSError, RuntimeError) as error:
+        message = str(error)
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        _feedback_path().write_text(message)

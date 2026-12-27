@@ -123,6 +123,37 @@ def network():
     return active, ips, ":wifi:" in devices
 
 
+def wifi_scan():
+    """Keep network names display-only. Use validated BSSIDs for connections."""
+    raw = output(
+        "nmcli",
+        "-t",
+        "-e",
+        "no",
+        "-f",
+        "IN-USE,SIGNAL,BSSID,SECURITY,SSID",
+        "device",
+        "wifi",
+        "list",
+        "--rescan",
+        "yes",
+        timeout=25,
+    )
+    rows = []
+    for line in raw.splitlines():
+        fields = line.split(":", 9)
+        if len(fields) != 10:
+            continue
+        marker, strength, *octets, security, ssid = fields
+        address = ":".join(octets)
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
+            continue
+        if not ssid or not ssid.isprintable() or not strength.isdigit():
+            continue
+        rows.append((marker == "*", int(strength), ssid, security or "Open", address))
+    return sorted(rows, reverse=True)
+
+
 def start_page():
     from importlib.resources import files
 

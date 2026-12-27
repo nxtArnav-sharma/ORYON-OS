@@ -8,7 +8,17 @@ from . import core, host, network, vault, worlds
 def main():
     parser = argparse.ArgumentParser(prog="oryon")
     sub = parser.add_subparsers(dest="action")
-    for a in ("list", "updates", "gui", "selftest", "dashboard", "protect"):
+    for a in (
+        "list",
+        "updates",
+        "gui",
+        "settings",
+        "selftest",
+        "dashboard",
+        "protect",
+        "upgrade",
+        "rollback",
+    ):
         sub.add_parser(a)
     for a in (
         "create",
@@ -59,10 +69,23 @@ def main():
         from .desktop import smoke
 
         return smoke()
-    if not a or a == "gui":
+    if a in ("upgrade", "rollback"):
+        from . import updates
+
+        if a == "rollback":
+            selected = updates.rollback()
+        else:
+            item = updates.release()
+            if not item:
+                print("No newer signed desktop release available.")
+                return
+            selected = updates.install(item)
+        print(f"Selected {selected}. Restart the desktop to apply.")
+        return
+    if not a or a in ("gui", "settings"):
         from .desktop import run
 
-        return run()
+        return run(settings_only=a == "settings")
     if a == "list":
         for n in core.names():
             print(n, core.state(n), core.config(n))

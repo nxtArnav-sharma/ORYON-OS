@@ -19,6 +19,10 @@ def loader(name):
 
 
 def plan(name, project, kind="Automatic"):
+    if project.startswith("cf-"):
+        from . import curseforge
+
+        return curseforge.plan(name, project, installed(name))
     game = c.config(name)["version"]
     modloader = loader(name)
     if kind == "Datapacks":
@@ -174,7 +178,10 @@ def apply(name, items):
                         digest == olditem["file"]["hashes"]["sha512"],
                         "Existing file was modified.",
                     )
-                    if digest == file["hashes"]["sha512"]:
+                    if digest == file["hashes"].get("sha512") or (
+                        pid.startswith("cf-") and item["id"] == olditem["id"]
+                    ):
+                        file["hashes"]["sha512"] = digest
                         records[pid] = item
                         continue
                     old.append(previous)
@@ -183,11 +190,22 @@ def apply(name, items):
                 "Filename already in use.",
             )
             tmp = Path(td) / file["filename"]
-            net.download(file["url"], tmp, "sha512", file["hashes"]["sha512"])
+            if pid.startswith("cf-"):
+                net.download(file["url"], tmp, "sha1", file["hashes"]["sha1"])
+                with tmp.open("rb") as stream:
+                    file["hashes"]["sha512"] = hashlib.file_digest(
+                        stream, "sha512"
+                    ).hexdigest()
+            else:
+                net.download(file["url"], tmp, "sha512", file["hashes"]["sha512"])
             c.check(zipfile.is_zipfile(tmp), "Invalid content archive.")
             new.append((tmp, dest))
             records[pid] = item
         c.stopped(name)
+        if old:
+            from .vault import _snapshot
+
+            _snapshot(name, kind="before-update")
         moved = []
         added = []
         try:

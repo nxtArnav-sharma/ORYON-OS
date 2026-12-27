@@ -8,11 +8,58 @@ import time
 from pathlib import Path
 from zoneinfo import available_timezones
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressBar, QSlider
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QMessageBox,
+    QProgressBar,
+    QSlider,
+)
 
 from . import VERSION, core, host, system, updates
 from .visual import frame, icon, memory
+
+
+class Toggle(QCheckBox):
+    """Keep native checkbox keyboard and accessibility behavior with a visible switch."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def sizeHint(self):
+        return QSize(
+            self.fontMetrics().horizontalAdvance(self.text()) + 54,
+            max(32, self.fontMetrics().height() + 8),
+        )
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            painter.setOpacity(0.55)
+        painter.setPen(self.palette().windowText().color())
+        painter.drawText(
+            self.rect().adjusted(2, 0, -48, 0),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            self.text(),
+        )
+        x, y = self.width() - 40, (self.height() - 20) // 2
+        painter.setPen(QPen(QColor("#8ebdff"), 2) if self.hasFocus() else Qt.NoPen)
+        painter.setBrush(QColor("#347dee" if self.isChecked() else "#5a6070"))
+        painter.drawRoundedRect(x, y, 36, 20, 10, 10)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawEllipse(x + (18 if self.isChecked() else 2), y + 2, 16, 16)
+        painter.end()
 
 
 class ControlCenter:
@@ -23,7 +70,7 @@ class ControlCenter:
         self.inhibitor = None
         self.admin_timer = QTimer(self)
         self.admin_timer.timeout.connect(self.admin_finished)
-        if updates.flag("stay-awake") and os.getenv("ORYON_SHELL"):
+        if self.desktop and updates.flag("stay-awake") and os.getenv("ORYON_SHELL"):
             self.awake(True)
 
     def awake(self, on):
@@ -110,7 +157,7 @@ class ControlCenter:
             self.showpage("Updates")
 
         self.work(run, done)
-        self.caption.setText("Checking Debian packages…")
+        self.setWindowTitle("System Settings  ·  Checking Debian packages…")
 
     def system_view(self, key, layout, toggle):
         from .desktop import btn, combo, label, row
@@ -159,6 +206,15 @@ class ControlCenter:
                 note(
                     "Live session. Powering off clears changes, including newly installed packages and server data."
                 )
+            if system.live():
+                from .setup_ui import health, setup
+
+                card(
+                    "Laptop and USB setup",
+                    health(),
+                    btn("Open Setup Assistant", lambda: setup(self)),
+                    go("Refresh", "System"),
+                )
             zones = combo(sorted(available_timezones()) or ["UTC"])
             zone = (
                 system.read("timedatectl", "show", "-p", "Timezone", "--value") or "UTC"
@@ -177,13 +233,23 @@ class ControlCenter:
                 ),
             )
             clock = toggle("Use a 12-hour clock", "clock12")
-            clock.toggled.connect(lambda _: self.clocktick())
-            card(
-                "Applications",
-                "Manage game downloads and provider credentials separately.",
-                btn("Server preferences", lambda: self.navigate("Preferences")),
-                btn("Open browser", lambda: self.browser("https://playit.gg/")),
-            )
+            if self.desktop:
+                clock.toggled.connect(lambda _: self.desktop.clocktick())
+            if not system.live():
+                card(
+                    "Login password",
+                    "Enter your current password in Terminal, then type the new password twice. Typing stays hidden.",
+                    btn(
+                        "Change password…",
+                        lambda: self.spawn(
+                            "foot",
+                            "--hold",
+                            "--title",
+                            "Change password",
+                            "/usr/bin/passwd",
+                        ),
+                    ),
+                )
         elif key == "Network":
             devices, ips, wifi = system.network()
             card(
@@ -208,25 +274,74 @@ class ControlCenter:
             )
             if wifi:
                 radio = system.read("nmcli", "radio", "wifi") == "enabled"
-                card(
+
+                def scanned(rows):
+                    self.access_points = rows
+                    self.showpage("Network")
+
+                def switch_radio():
+                    self.access_points = None
+                    self.admin(
+                        "Wi-Fi radio",
+                        ["/usr/bin/nmcli", "radio", "wifi", "off" if radio else "on"],
+                    )
+
+                wifi_box = card(
                     "Wi-Fi",
                     "Radio " + ("enabled" if radio else "disabled"),
-                    btn(
-                        "Turn off" if radio else "Turn on",
-                        lambda: self.work(
-                            lambda: system.output(
-                                "nmcli", "radio", "wifi", "off" if radio else "on"
-                            )
-                        ),
-                    ),
+                    btn("Turn off" if radio else "Turn on", switch_radio),
                 )
+                if radio:
+                    wifi_box.addWidget(
+                        btn(
+                            "Scan for networks",
+                            lambda: self.work(system.wifi_scan, scanned),
+                        )
+                    )
+                    networks = getattr(self, "access_points", None)
+                    if networks:
+                        choices = combo([])
+                        for active, power, ssid, security, address in networks:
+                            choices.addItem(
+                                f"{'Connected · ' if active else ''}{ssid}   ·   {power}%   ·   {security}",
+                                address,
+                            )
+                        choices.setMinimumWidth(0)
+                        wifi_box.addWidget(choices)
+                        wifi_box.addWidget(
+                            label(
+                                "Terminal may ask for your login password, then the Wi-Fi password.",
+                                "hint",
+                            )
+                        )
+
+                        def connect():
+                            address = choices.currentData()
+                            self.access_points = None
+                            self.admin(
+                                "Join Wi-Fi",
+                                [
+                                    "/usr/bin/nmcli",
+                                    "--ask",
+                                    "device",
+                                    "wifi",
+                                    "connect",
+                                    address,
+                                ],
+                            )
+
+                        wifi_box.addWidget(btn("Connect", connect, "primary"))
+                    elif networks == []:
+                        wifi_box.addWidget(
+                            label(
+                                "No visible networks. Try another scan or use Manage connections.",
+                                "hint",
+                            )
+                        )
             else:
                 note(
                     "No wireless adapter detected. VirtualBox normally provides wired networking."
                 )
-            layout.addWidget(
-                btn("Manage game tunnels", lambda: self.navigate("Playit.gg"))
-            )
             if shutil.which("bluetoothctl"):
                 layout.addWidget(
                     btn("Bluetooth console", lambda: self.spawn("foot", "bluetoothctl"))
@@ -249,12 +364,14 @@ class ControlCenter:
                             f"{dev.strip()}    ·    Received {int(fields[0]) / 2**20:.1f} MiB    ·    Sent {int(fields[8]) / 2**20:.1f} MiB since boot"
                         )
         elif key == "Sound":
-            volume, muted = system.sound()
+            from . import hotkeys
+
+            volume, muted = hotkeys.sound()
             box = card(
                 "Output volume",
-                "ALSA master output"
+                "ALSA output"
                 if volume is not None
-                else "No Master control. Select an output in the mixer.",
+                else "No adjustable output detected. Check the mixer.",
             )
             if volume is not None:
                 slider = QSlider(Qt.Horizontal)
@@ -263,13 +380,12 @@ class ControlCenter:
                 current = label(str(volume) + "%")
                 timer = QTimer(slider)
                 timer.setSingleShot(True)
-                timer.timeout.connect(
-                    lambda: self.work(
-                        lambda value=slider.value(): system.output(
-                            "amixer", "-q", "set", "Master", str(value) + "%"
-                        )
-                    )
-                )
+
+                def set_volume():
+                    value = slider.value()
+                    self.work(lambda: hotkeys.audio(value), lambda _: None)
+
+                timer.timeout.connect(set_volume)
                 slider.valueChanged.connect(
                     lambda v: (current.setText(str(v) + "%"), timer.start(400))
                 )
@@ -279,11 +395,7 @@ class ControlCenter:
                         current,
                         btn(
                             "Unmute" if muted else "Mute",
-                            lambda: self.work(
-                                lambda: system.output(
-                                    "amixer", "-q", "set", "Master", "toggle"
-                                )
-                            ),
+                            lambda: self.work(lambda: hotkeys.audio("mute")),
                         ),
                     )
                 )
@@ -302,43 +414,44 @@ class ControlCenter:
             toggle("Skip startup animation", "skip-intro")
             large = toggle("Larger desktop text", "large-text")
             large.toggled.connect(lambda _: self.apply_text())
-            layout.addWidget(btn("Toggle maximized view", self.zoom))
+
             if shutil.which("wdisplays"):
                 layout.addWidget(
                     btn(
                         "Resolution and monitor layout", lambda: self.spawn("wdisplays")
                     )
                 )
-            if shutil.which("brightnessctl") and list(
-                Path("/sys/class/backlight").glob("*")
-            ):
+            if list(Path("/sys/class/backlight").glob("*")):
+                from . import hotkeys
+
+                try:
+                    brightness = f"{hotkeys.brightness(0)}%"
+                except (
+                    RuntimeError,
+                    OSError,
+                    ValueError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    brightness = str(exc)
+                card(
+                    "Brightness",
+                    brightness,
+                    btn(
+                        "Dim screen", lambda: self.work(lambda: hotkeys.brightness(-10))
+                    ),
+                    btn(
+                        "Brighten screen",
+                        lambda: self.work(lambda: hotkeys.brightness(10)),
+                    ),
+                )
+            if self.desktop:
                 layout.addLayout(
                     row(
-                        btn(
-                            "Dim screen",
-                            lambda: self.work(
-                                lambda: system.output(
-                                    "brightnessctl", "-c", "backlight", "set", "10%-"
-                                )
-                            ),
-                        ),
-                        btn(
-                            "Brighten screen",
-                            lambda: self.work(
-                                lambda: system.output(
-                                    "brightnessctl", "-c", "backlight", "set", "+10%"
-                                )
-                            ),
-                        ),
+                        btn("Choose wallpaper", self.desktop.wallpaper),
+                        btn("Restore landscape", lambda: self.desktop.wallpaper(True)),
+                        btn("Screenshot", self.desktop.screenshot),
                     )
                 )
-            layout.addLayout(
-                row(
-                    btn("Choose wallpaper", self.wallpaper),
-                    btn("Restore landscape", lambda: self.wallpaper(True)),
-                    btn("Screenshot", self.screenshot),
-                )
-            )
             if Path(system.APT).exists() and not shutil.which("wdisplays"):
                 layout.addWidget(
                     btn(
@@ -362,31 +475,30 @@ class ControlCenter:
                 ", ".join(b.read_text().strip() + "% battery" for b in batteries)
                 or "No battery reported by this system.",
             )
-            from PySide6.QtWidgets import QCheckBox
 
             sensors = host.health()
             if sensors:
                 note("    ·    ".join(sensors))
             if batteries:
-                safe = QCheckBox(
-                    "Stop servers gracefully at 8% battery while discharging"
-                )
+                safe = Toggle("Stop servers gracefully at 8% battery while discharging")
                 safe.setChecked(updates.flag("critical-stop"))
                 safe.toggled.connect(lambda on: self.work(lambda: host.guard(on)))
                 layout.addWidget(safe)
 
-            inhibit = QCheckBox("Prevent automatic sleep during this session")
+            inhibit = Toggle("Prevent automatic sleep during this session")
             inhibit.setChecked(self.inhibitor is not None)
             inhibit.toggled.connect(self.awake)
             layout.addWidget(inhibit)
             note(
                 "Requests a system sleep inhibitor while ORYON runs. Closing a laptop lid may still trigger suspend."
             )
-            if os.getenv("ORYON_SHELL"):
+            if self.desktop and os.getenv("ORYON_SHELL"):
                 layout.addWidget(
-                    btn("Enter Hosting Mode", self.hosting_mode, "primary")
+                    btn("Enter Hosting Mode", self.desktop.hosting_mode, "primary")
                 )
-                layout.addWidget(btn("Restart and shutdown options", self.control))
+                layout.addWidget(
+                    btn("Restart and shutdown options", self.desktop.control)
+                )
         elif key == "Storage":
             for path, title in [("/", "System"), (str(Path.home()), "Home")]:
                 disk = shutil.disk_usage(path)
@@ -406,6 +518,7 @@ class ControlCenter:
                 )
             )
         elif key == "Updates":
+            self.release_card(card, toggle)
 
             def install():
                 if any(

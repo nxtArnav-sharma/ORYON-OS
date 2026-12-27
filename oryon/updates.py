@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import VERSION, core
@@ -13,6 +14,31 @@ from . import network as net
 ROOT = Path.home() / ".local/share/oryon/updates"
 PUBLIC = Path("/opt/oryon/release.pub")
 SETTINGS = Path.home() / ".config/oryon"
+
+
+@contextmanager
+def _transaction():
+    """Serialize changes across Settings and CLI processes on Linux."""
+    import fcntl
+
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise ValueError("Another ORYON update is in progress.") from e
+        yield
+
+
+def _newer(version):
+    active = ROOT / "active"
+    current = active.read_text().strip() if active.is_file() else VERSION
+    if not re.fullmatch(r"\d+\.\d+\.\d+", current):
+        current = VERSION
+    return all(
+        tuple(map(int, version.split("."))) > tuple(map(int, old.split(".")))
+        for old in (VERSION, current)
+    )
 
 
 def atomic(path, text):
@@ -46,7 +72,7 @@ def release():
         or item.get("draft")
     ):
         return None
-    if tuple(map(int, version.split("."))) <= tuple(map(int, VERSION.split("."))):
+    if not _newer(version):
         return None
     assets = {a["name"]: a for a in item.get("assets", [])}
     if any(n not in assets for n in ("oryon.pyz", "oryon.pyz.sig")):
@@ -96,6 +122,7 @@ def activate(directory, version):
                 "QT_QPA_PLATFORM": "offscreen",
                 "HOME": tmp,
                 "ORYON_OFFLINE": "1",
+                "ORYON_SHELL": "",
                 "ORYON_HOME": tmp,
             },
             timeout=45,
@@ -110,20 +137,22 @@ def activate(directory, version):
     else:
         directory.rename(dst)
     active = ROOT / "active"
-    atomic(
-        ROOT / "previous", active.read_text().strip() if active.is_file() else "system"
-    )
+    previous = active.read_text().strip() if active.is_file() else "system"
+    if previous == version:
+        return version
+    atomic(ROOT / "previous", previous)
     atomic(active, version)
     return version
 
 
+@_transaction()
 def install(item):
     version, tag, _ = item
     core.check(
         tag in (version, "v" + version) and re.fullmatch(r"\d+\.\d+\.\d+", version),
         "Unknown version.",
     )
-    ROOT.mkdir(parents=True, exist_ok=True)
+    core.check(_newer(version), "Update already selected. Restart the desktop.")
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         work = Path(tmp) / "release"
         work.mkdir()
@@ -136,7 +165,9 @@ def install(item):
         return activate(work, version)
 
 
+@_transaction()
 def rollback():
+    core.check((ROOT / "previous").is_file(), "No previous release to restore.")
     previous = (ROOT / "previous").read_text().strip()
     if previous == "system":
         (ROOT / "active").unlink(missing_ok=True)

@@ -28,9 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, content, host, network, playit, system, updates, worlds
+from . import content, host, network, playit, profiles, system, worlds
 from . import core as c
-from .control_center import ControlCenter
 from .manager_tools import ManagerTools
 from .shell import Shell
 from .visual import STYLE, Landscape, Monitor, frame, icon
@@ -89,18 +88,15 @@ class Job(QThread):
             self.done.emit(None, str(exc) or type(exc).__name__)
 
 
-class Window(ManagerTools, ControlCenter, Shell):
+class Window(ManagerTools, Shell):
     def __init__(self):
         super().__init__()
-        self.init_controls()
-        self.apply_text()
-        self.manager_status = "Check GitHub for a signed ORYON release."
+        from .settings_window import SettingsWindow
+
+        self.setAcceptDrops(True)
         self.job = None
         self.view = self.current = ""
-        self.release = None
-        self.last_check = 0
-        self.checker = None
-        self.online = False
+        self.settings = SettingsWindow(self)
         self.busy = QProgressBar(self)
         self.busy.setRange(0, 0)
         self.busy.setTextVisible(False)
@@ -110,79 +106,16 @@ class Window(ManagerTools, ControlCenter, Shell):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(2000)
-        self.poll = QTimer(self)
-        self.poll.timeout.connect(self.check_online)
-        if sys.platform == "linux" and not os.getenv("ORYON_OFFLINE"):
-            self.poll.start(30000)
-            QTimer.singleShot(2500, self.check_online)
 
-    def check_online(self, force=False):
-        try:
-            online = any(
-                p.read_text().strip() == "up"
-                for p in Path("/sys/class/net").glob("*/operstate")
-                if p.parent.name != "lo"
-            )
-        except OSError:
-            return
-        if force or (
-            online and (not self.online or time.monotonic() - self.last_check >= 86400)
-        ):
-            if self.checker and self.checker.isRunning():
-                return
-            self.last_check = time.monotonic()
-            self.manual = force
-            self.checker = Job(updates.release)
-            if force:
-                self.caption.setText("Checking GitHub Releases…")
-            self.checker.done.connect(self.release_available)
-            self.checker.start()
-        self.online = online
+    @property
+    def admin_task(self):
+        return self.settings.busy_action()
 
-    def release_available(self, value, error):
-        self.manager_status = error or (
-            "Release available" if value else "No newer signed release found."
-        ) + time.strftime("   ·   %H:%M")
-        if self.view == "Updates" and self.isEnabled():
-            self.showpage("Updates")
-        if error:
-            self.last_check = time.monotonic() - 85800
-            if self.manual:
-                QMessageBox.warning(self, "Update Center", error)
-            return
-        self.release = value
-        self.indicator.setVisible(bool(value))
-        if value:
-            self.indicator.setText("Update " + value[0])
-            if updates.flag("automatic") and self.isEnabled() and not self.admin_task:
-                self.work(lambda: updates.install(value), self.updated)
-            elif self.manual or self.view == "Updates":
-                self.navigate("Updates")
-        elif self.manual and self.view != "Updates":
-            QMessageBox.information(
-                self, "Update Center", "No newer signed application release was found."
-            )
-
-    def updated(self, version):
-        self.release = None
-        self.indicator.hide()
-        self.navigate("Updates")
-        if (
-            QMessageBox.question(
-                self,
-                "Update Center",
-                f"Version {version} is ready. Restart the manager now? Running servers stay online.",
-            )
-            == QMessageBox.Yes
-        ):
-            os.execv("/usr/local/bin/oryon", ["oryon", "gui"])
+    def open_settings(self, key="System"):
+        self.settings.open_section(key)
 
     def closeEvent(self, e):
-        if (
-            self.admin_task
-            or (self.job and self.job.isRunning())
-            or (self.checker and self.checker.isRunning())
-        ):
+        if self.admin_task or (self.job and self.job.isRunning()):
             e.ignore()
         elif os.environ.get("ORYON_SHELL"):
             e.ignore()
@@ -239,7 +172,10 @@ class Window(ManagerTools, ControlCenter, Shell):
         f = QFormLayout(d)
         compact = self.height() < 690
         f.setSpacing(8 if compact else 13)
-        f.addRow(Landscape(height=62 if compact else 105))
+        if not compact:
+            f.addRow(Landscape(height=76))
+        template = combo(["Survival", "Creative", "Small laptop", "Hardcore"])
+        f.addRow("Template", template)
         name = QLineEdit()
         name.setPlaceholderText("My-Survival")
         software = combo(c.TYPES)
@@ -247,6 +183,9 @@ class Window(ManagerTools, ControlCenter, Shell):
         software.setCurrentText("Vanilla")
         version = QLineEdit("1.21.4")
         ram = number(2048, 512, 65536)
+        template.currentTextChanged.connect(
+            lambda t: ram.setValue(1536 if t == "Small laptop" else 2048)
+        )
         used = {c.config(n)["port"] for n in c.names()}
         port = number(
             next((p for p in range(25565, 65536) if p not in used), 25565), 1024, 65535
@@ -333,8 +272,20 @@ class Window(ManagerTools, ControlCenter, Shell):
                 jar.text(),
             )
 
+            preset = {
+                "Creative": {"gamemode": "creative", "allow-flight": "true"},
+                "Small laptop": {
+                    "max-players": "6",
+                    "view-distance": "6",
+                    "simulation-distance": "4",
+                },
+                "Hardcore": {"difficulty": "hard", "hardcore": "true"},
+            }.get(template.currentText())
+
             def provision():
                 c.create(*args)
+                if preset:
+                    c.save_options(args[0], preset)
                 if download:
                     try:
                         network.install(args[0], allow_preview)
@@ -350,11 +301,54 @@ class Window(ManagerTools, ControlCenter, Shell):
             allow_preview = experimental.isChecked() and args[1] in ("Folia", "Paper")
             self.work(provision, created)
 
+    def dragEnterEvent(self, event):
+        if (
+            self.current
+            and self.view in ("Files", "Content")
+            and event.mimeData().hasUrls()
+            and all(
+                x.isLocalFile() and x.toLocalFile().lower().endswith(".jar")
+                for x in event.mimeData().urls()
+            )
+        ):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        n = self.current
+        if not n or self.view not in ("Files", "Content"):
+            return
+        files = [x.toLocalFile() for x in event.mimeData().urls() if x.isLocalFile()]
+        if (
+            files
+            and QMessageBox.question(
+                self,
+                "Install local files",
+                f"Copy {len(files)} executable JARs to {n}? Only install files you trust.",
+            )
+            == QMessageBox.Yes
+        ):
+            event.acceptProposedAction()
+            self.work(
+                lambda: profiles.upload(n, files),
+                lambda count: QMessageBox.information(
+                    self, "Local content", f"Installed {count} files."
+                ),
+            )
+
     def refresh(self):
         if not self.window.isVisible() or not self.isEnabled():
             return
         if self.view == "Server" and self.current:
             self.sync_controls()
+        if (
+            self.view in ("Overview", "Servers")
+            and time.monotonic() - self.list_refresh > 6
+        ):
+            self.list_refresh = time.monotonic()
+            if c.names() != list(self.card_states):
+                self.reload()
+            elif any(c.state(k) != state for k, state in self.card_states.items()):
+                self.showpage(self.view)
         if (
             self.view == "Console"
             and self.isEnabled()
@@ -368,6 +362,8 @@ class Window(ManagerTools, ControlCenter, Shell):
                 bar.setValue(bar.maximum())
 
     def server_list(self, layout):
+        self.list_refresh = time.monotonic()
+        self.card_states = {}
         if not c.names():
             card, box = frame(vertical=True, pad=14, gap=11)
             box.addWidget(Landscape(height=114))
@@ -383,6 +379,7 @@ class Window(ManagerTools, ControlCenter, Shell):
         for i, name in enumerate(c.names()):
             cfg = c.config(name)
             state = c.state(name)
+            self.card_states[name] = state
             card, box = frame(pad=10, gap=16)
             box.addWidget(Landscape(i % 2, 76, 220 if self.width() > 1120 else 134))
             col = QVBoxLayout()
@@ -443,13 +440,15 @@ class Window(ManagerTools, ControlCenter, Shell):
                     label(
                         "Persistent storage   ·   Changes saved on the data disk. Keep independent backups."
                         if system.persistent()
-                        else "Live preview   ·   Save machine state to keep changes. Powering off clears this session.",
+                        else "Installed system   ·   Keep independent backups."
+                        if not system.live()
+                        else "Live preview   ·   Export backups before shutdown. This session is temporary.",
                         "hint",
                     )
                 )
 
     def content_view(self, layout, n):
-        source = combo(["Mods & plugins", "Datapacks"])
+        source = combo(["Mods & plugins", "Datapacks", "CurseForge"])
         if c.config(n)["software"] in ("Vanilla", "Snapshots"):
             source.setCurrentIndex(1)
         query = QLineEdit()
@@ -482,7 +481,16 @@ class Window(ManagerTools, ControlCenter, Shell):
             results.items = rows
             results.addItems([title for title, _ in rows])
             status.setText(
-                f"{len(rows)} results   ·   Modrinth   ·   " + c.config(n)["version"]
+                f"{len(rows)} results   ·   "
+                + (
+                    "Installed"
+                    if mode.currentIndex()
+                    else "CurseForge"
+                    if source.currentIndex() == 2
+                    else "Modrinth"
+                )
+                + "   ·   "
+                + c.config(n)["version"]
             )
             if rows:
                 results.setCurrentRow(0)
@@ -498,7 +506,12 @@ class Window(ManagerTools, ControlCenter, Shell):
             else:
                 text = query.text()
                 k = source.currentText()
-                self.work(lambda: network.search(n, text, "Modrinth", k), display)
+                self.work(
+                    lambda: network.search(
+                        n, text, "CurseForge" if k == "CurseForge" else "Modrinth", k
+                    ),
+                    display,
+                )
 
         def review(plan):
             details = "\n".join(
@@ -540,9 +553,24 @@ class Window(ManagerTools, ControlCenter, Shell):
             remove_button.setVisible(bool(mode.currentIndex()))
             source.setVisible(not mode.currentIndex())
             query.setVisible(not mode.currentIndex())
-            status.setText("Search Modrinth to find compatible releases.")
+            provider = "CurseForge" if source.currentIndex() == 2 else "Modrinth"
+            query.setPlaceholderText("Search " + provider)
+            status.setText(
+                "Check server support before installing CurseForge mods."
+                if provider == "CurseForge"
+                else "Search Modrinth to find compatible releases."
+            )
             if mode.currentIndex():
                 search()
+
+        def project():
+            if results.currentRow() >= 0:
+                pid = results.items[results.currentRow()][1]
+                self.browser(
+                    "https://www.curseforge.com/projects/" + pid[3:]
+                    if pid.startswith("cf-")
+                    else "https://modrinth.com/project/" + pid
+                )
 
         query.returnPressed.connect(search)
         mode.currentIndexChanged.connect(reset)
@@ -555,14 +583,7 @@ class Window(ManagerTools, ControlCenter, Shell):
             row(
                 btn(
                     "Project page",
-                    lambda: (
-                        self.browser(
-                            "https://modrinth.com/project/"
-                            + results.items[results.currentRow()][1]
-                        )
-                        if results.currentRow() >= 0
-                        else None
-                    ),
+                    project,
                 ),
                 None,
                 remove_button,
@@ -571,17 +592,16 @@ class Window(ManagerTools, ControlCenter, Shell):
         )
 
     def showpage(self, key):
+        if key in system.SECTIONS:
+            return self.open_settings(key)
         self.view = key
         n = self.current = self.select.currentText()
         detail = key in ("Server", "Console", "Options", "Players", "Files", "Hosting")
         self.select.setVisible(
             bool(c.names()) and (detail or key in ("Worlds", "Content", "Backups"))
         )
-        os_panel = key in system.SECTIONS
-        self.back_to_manager.setVisible(os_panel)
-        self.app_title.setText("System Settings" if os_panel else "Server Manager")
+        self.app_title.setText("Server Manager")
         for k, b in self.nav.items():
-            b.setVisible((k in system.SECTIONS) == os_panel)
             b.setChecked(k == ("Servers" if detail else key))
         old = self.pages.currentWidget()
         if old:
@@ -593,19 +613,13 @@ class Window(ManagerTools, ControlCenter, Shell):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(26, 21, 26, 22)
         layout.setSpacing(14)
-        self.caption.setText(
-            {"Updates": "Update Center", "Monitor": "System Monitor"}.get(
-                key, "System Settings" if os_panel else "Server Manager"
-            )
-        )
+        self.caption.setText("System Monitor" if key == "Monitor" else "Server Manager")
         head = row(
             label(
                 n
                 if detail
                 else {
-                    "Updates": "Update Center",
                     "Monitor": "System monitor",
-                    "System": "System Settings",
                     "Preferences": "Server preferences",
                 }.get(key, key),
                 "heading",
@@ -642,20 +656,6 @@ class Window(ManagerTools, ControlCenter, Shell):
 
         def confirm(text):
             return QMessageBox.question(self, "ORYON", text) == QMessageBox.Yes
-
-        def toggle(text, name):
-            b = QCheckBox(text)
-            b.setChecked(updates.flag(name))
-            b.toggled.connect(lambda on: updates.flag(name, on))
-            layout.addWidget(b)
-            return b
-
-        if os_panel:
-            self.system_view(key, layout, toggle)
-            if key != "Updates":
-                layout.addStretch()
-                self.scroll.verticalScrollBar().setValue(0)
-                return
 
         if key in ("Overview", "Servers"):
             if key == "Overview":
@@ -696,38 +696,6 @@ class Window(ManagerTools, ControlCenter, Shell):
                     btn("Storage", self.files),
                 )
             )
-        elif key == "Updates":
-            layout.addWidget(label("ORYON desktop and manager   " + VERSION, "section"))
-            hint(self.manager_status)
-            toggle("Install verified manager updates automatically", "automatic")
-            if self.release:
-                release = self.release
-                layout.addWidget(label("Version " + release[0] + " available", "ok"))
-                hint(release[2])
-                layout.addWidget(
-                    btn(
-                        "Update now",
-                        lambda: self.work(
-                            lambda: updates.install(release), self.updated
-                        ),
-                        "primary",
-                    )
-                )
-            layout.addLayout(
-                row(
-                    btn("Check GitHub releases", lambda: self.check_online(True)),
-                    btn(
-                        "Release notes",
-                        lambda: self.browser(
-                            "https://github.com/" + network.REPO + "/releases"
-                        ),
-                    ),
-                )
-            )
-            if (updates.ROOT / "previous").exists():
-                layout.addWidget(
-                    btn("Roll back", lambda: self.work(updates.rollback, self.updated))
-                )
         elif key == "Playit.gg":
             try:
                 state, enabled = playit.status()
@@ -834,7 +802,7 @@ class Window(ManagerTools, ControlCenter, Shell):
                     )
                 )
             hint(
-                "CurseForge key validation only. Direct CurseForge installs are not enabled."
+                "CurseForge requires an approved key. Only projects permitting distribution are offered."
             )
 
         elif not n:
@@ -844,6 +812,7 @@ class Window(ManagerTools, ControlCenter, Shell):
         elif key == "Hosting":
             self.hosting(layout, n)
         elif key == "Files":
+            hint("Drop trusted mod or plugin JARs here while the server is stopped.")
             layout.addWidget(label("Server directory", "section"))
             hint(str(c.path(n) / "game"))
             layout.addLayout(
@@ -876,6 +845,32 @@ class Window(ManagerTools, ControlCenter, Shell):
                     ),
                 )
             )
+            layout.addWidget(label("World slots", "section"))
+            slot = combo(["Generate new", *profiles.slots(n)])
+            save = QLineEdit()
+            save.setPlaceholderText("Save current as")
+            seed = QLineEdit()
+            seed.setPlaceholderText("Optional seed")
+            slot.currentIndexChanged.connect(lambda i: seed.setEnabled(i == 0))
+
+            def swap():
+                values = (
+                    save.text(),
+                    slot.currentText() if slot.currentIndex() else "",
+                    seed.text(),
+                )
+                if confirm(
+                    "Stop the server first. Create a full safety ZIP and switch worlds?"
+                ):
+                    self.work(
+                        lambda: profiles.switch(n, *values),
+                        lambda path: (
+                            self.showpage("Worlds"),
+                            info("World switched. Safety ZIP saved to " + str(path)),
+                        ),
+                    )
+
+            layout.addLayout(row(save, slot, seed, btn("Switch", swap)))
             layout.addWidget(label("Live game rules", "section"))
             rule = combo(
                 [
@@ -888,8 +883,14 @@ class Window(ManagerTools, ControlCenter, Shell):
                 ]
             )
             state = combo(["true", "false"])
+            rule.setEditable(True)
+            state.setEditable(True)
 
             def change():
+                if not re.fullmatch(
+                    r"[a-zA-Z0-9_:.-]{1,100}", rule.currentText()
+                ) or not re.fullmatch(r"true|false|-?\d{1,10}", state.currentText()):
+                    return info("Enter a game rule and a boolean or integer.")
                 line = "gamerule " + rule.currentText() + " " + state.currentText()
                 self.work(
                     lambda: c.command(n, line), lambda _: self.showpage("Console")
@@ -986,6 +987,11 @@ class Window(ManagerTools, ControlCenter, Shell):
 
             self.sync_controls = sync_controls
             sync_controls()
+            sample = btn(
+                "Query tick time and players",
+                lambda: self.work(lambda: profiles.metric(n), info),
+            )
+            layout.addWidget(sample)
             layout.addLayout(
                 row(
                     start,
@@ -1122,17 +1128,33 @@ class Window(ManagerTools, ControlCenter, Shell):
         self.scroll.verticalScrollBar().setValue(0)
 
 
-def run():
+def run(settings_only=False):
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
+    if settings_only:
+        from .settings_window import SettingsWindow
+
+        settings = SettingsWindow()
+        settings.open_section("System")
+        return app.exec()
     w = Window()
+    if os.getenv("ORYON_SHELL") == "1":
+        from . import hotkeys
+
+        hotkeys.activate(w)
     w.showFullScreen() if os.environ.get("ORYON_SHELL") else w.showMaximized()
+    if system.live() and not system.persistent() and os.getenv("ORYON_SHELL"):
+        from .setup_ui import setup
+
+        QTimer.singleShot(350, lambda: setup(w))
     app.exec()
 
 
 def smoke():
     from unittest.mock import patch
 
+    os.environ["ORYON_OFFLINE"] = "1"
+    os.environ.pop("ORYON_SHELL", None)
     app = QApplication([])
     app.setStyleSheet(STYLE)
     with (
@@ -1152,7 +1174,7 @@ def smoke():
             "Files",
             "Hosting",
             "Monitor",
-            "Updates",
+            *system.SECTIONS,
         ]:
             win.showpage(key)
             app.processEvents()
@@ -1167,4 +1189,5 @@ def smoke():
                 )
             if key == "Overview" and os.getenv("ORYON_SCREENSHOT"):
                 win.grab().save(os.environ["ORYON_SCREENSHOT"])
+        win.settings.close()
         win.close()
