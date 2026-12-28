@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, host, system, updates
+from . import VERSION, events, host, lockscreen, panels, system, updates
 from . import core as c
 from .visual import DockIcon, Logo, frame, icon, pix, shadow
 
@@ -176,11 +177,13 @@ class Shell(QWidget):
         bar.addWidget(self.indicator)
         for text, sym, fn in (
             ("Search   Ctrl+Space", "search", self.launcher),
-            ("Control Center", "sliders-horizontal", self.control),
+            ("Control Center   Ctrl+Shift+C", "sliders-horizontal", self.quick),
         ):
             b = button("", fn, symbol=sym)
             b.setToolTip(text)
             b.setAccessibleName(text)
+            if sym == "sliders-horizontal":
+                self.controls_button = b
             if b.icon().isNull():
                 b.setText(text.split("  ")[0])
             bar.addWidget(b)
@@ -189,12 +192,15 @@ class Shell(QWidget):
         bar.addWidget(self.link)
         self.battery = button("", lambda: self.navigate("Power"), symbol="battery-full")
         self.battery.setToolTip("Power settings")
+        self.battery.setAccessibleName("Power settings")
         bar.addWidget(self.battery)
-        self.clock = button("", self.control)
+        self.clock = button("", self.notifications)
+        self.clock.setToolTip("Notifications   Ctrl+Shift+N")
         bar.addWidget(self.clock)
         self.clocktimer = QTimer(self)
         self.clocktimer.timeout.connect(self.clocktick)
-        self.clocktimer.start(15000)
+        self.clocktimer.start(20000)
+        self.alerts = set()
         self.clocktick()
         self.dock, dock = frame("dock", False, 5, 5)
         self.dock.setParent(self)
@@ -248,19 +254,31 @@ class Shell(QWidget):
         self.tiles = {}
         for args in self.apps:
             if args[0] == "settings":
-                dock.addWidget(divider(38))
-            tile = DockIcon(*args)
+                self.dock_separator = divider(38)
+                dock.addWidget(self.dock_separator)
+            tile = DockIcon(*args[:4], lambda app=args: self.activate_app(app))
+            tile.setContextMenuPolicy(Qt.CustomContextMenu)
+            tile.customContextMenuRequested.connect(
+                lambda pos, app=args: self.tile_menu(app, pos)
+            )
             self.tiles[args[0]] = tile
             dock.addWidget(tile)
         self.tiles["block"].setProperty("active", True)
-        self.dock.adjustSize()
-        self.dock.setFixedSize(self.dock.sizeHint())
+        self.apply_dock()
+        from .windows import Tracker
+
+        self.windows = Tracker(self)
         self.motion = QPropertyAnimation(self.window, b"geometry", self)
         self.motion.setDuration(175)
         self.motion.setEasingCurve(QEasingCurve.OutCubic)
         for key, fn in [
             ("Ctrl+N", self.new),
             ("Ctrl+Space", self.launcher),
+            ("Ctrl+Shift+C", self.quick),
+            ("Ctrl+Shift+N", self.notifications),
+            ("Ctrl+Shift+W", self.overview),
+            ("Ctrl+Shift+D", self.customize_dock),
+            ("Ctrl+Alt+L", lambda: lockscreen.lock(self)),
             ("Ctrl+M", self.hide_app),
             ("F11", self.zoom),
             ("Ctrl+,", lambda: self.navigate("System")),
@@ -270,6 +288,99 @@ class Shell(QWidget):
             ("Ctrl+Shift+S", self.screenshot),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
+
+    def activate_app(self, app):
+        key, _, _, _, launch = app
+        if key in ("folder", "terminal", "compass") and self.windows.focus(key):
+            return
+        launch()
+
+    def tile_menu(self, app, pos):
+        key, title, _, _, launch = app
+        menu = QMenu(self)
+        menu.addAction("Open " + title, lambda: self.activate_app(app))
+        if key in ("folder", "terminal", "compass"):
+            menu.addAction("Launch again", launch)
+        if key == "block" and self.window.isVisible():
+            menu.addAction("Minimize", self.hide_app)
+        menu.addSeparator()
+        menu.addAction("Remove from Dock", lambda: self.remove_tile(key))
+        menu.addAction("Customize Dock…", self.customize_dock)
+        menu.exec(self.tiles[key].mapToGlobal(pos))
+        menu.deleteLater()
+
+    def remove_tile(self, key):
+        updates.flag("unpinned-" + key, True)
+        self.apply_dock()
+
+    def apply_dock(self):
+        shown = []
+        for key, tile in self.tiles.items():
+            pinned = not updates.flag("unpinned-" + key)
+            tile.setVisible(pinned)
+            if pinned:
+                shown.append(key)
+        self.dock_separator.setVisible(
+            bool(set(shown) & {"settings", "circle-arrow-up"})
+            and bool(set(shown) - {"settings", "circle-arrow-up"})
+        )
+        self.dock.layout().invalidate()
+        self.dock.setFixedSize(self.dock.layout().sizeHint())
+        self.dock.move(
+            (self.width() - self.dock.width()) // 2,
+            self.height() - self.dock.height() - 10,
+        )
+        self.dock.setVisible(bool(shown) and (not self.full or self.window.isHidden()))
+        self.update()
+
+    def customize_dock(self, parent=None):
+        panels.dock_settings(self, parent if isinstance(parent, QWidget) else self)
+
+    def quick(self):
+        from .quick_controls import show_controls
+
+        show_controls(self, self.controls_button)
+
+    def overview(self):
+        panels.overview(self)
+
+    def notifications(self):
+        panels.notifications(self)
+
+    def notify(self, kind, subject=""):
+        events.post(kind, subject)
+        self.clocktick()
+
+    def server_page(self, name, key):
+        if name not in c.names():
+            return self.navigate("Servers")
+        self.restore_app()
+        self.reload(name)
+        if key != "Server":
+            self.showpage(key)
+
+    def copy_address(self, name):
+        def copied(addresses):
+            if not addresses:
+                return QMessageBox.information(
+                    self, "Network", "No local IPv4 address found."
+                )
+            address = addresses[0]
+            if len(addresses) > 1:
+                from PySide6.QtWidgets import QInputDialog
+
+                address, ok = QInputDialog.getItem(
+                    self, "Network", "Choose a local address", addresses, 0, False
+                )
+                if not ok:
+                    return
+            QApplication.clipboard().setText(address)
+            QMessageBox.information(self, "Local address copied", address)
+
+        self.work(
+            lambda: [f"{ip}:{c.config(name)['port']}" for ip in system.network()[1]],
+            copied,
+        )
 
     def eventFilter(self, w, e):
         if w is getattr(self, "settings", None) and e.type() in (
@@ -307,8 +418,29 @@ class Shell(QWidget):
         return super().eventFilter(w, e)
 
     def clocktick(self):
+        if os.getenv("ORYON_SHELL"):
+            try:
+                disk = shutil.disk_usage(Path.home())
+                current = {
+                    key
+                    for key, condition in (
+                        ("disk", disk.free < min(disk.total // 10, 3 * 2**30)),
+                        ("battery", host.critical()),
+                    )
+                    if condition
+                }
+                for key in current - self.alerts:
+                    events.post(key)
+                self.alerts = current
+            except OSError:
+                pass
+        unread = events.unread()
+        self.clock.setAccessibleName(
+            "Notifications, new activity" if unread else "Notifications"
+        )
         self.clock.setText(
-            datetime.now().strftime(
+            ("●  " if unread else "")
+            + datetime.now().strftime(
                 ("%a  %d %b   " if self.width() >= 1024 else "")
                 + ("%I:%M %p" if updates.flag("clock12") else "%H:%M")
             )
@@ -389,7 +521,10 @@ class Shell(QWidget):
         target = QRect(
             mx, 32 + my, w - 2 * mx, h - 32 - 2 * my - (0 if self.full else 80)
         )
-        self.dock.setVisible(not self.full or self.window.isHidden())
+        self.dock.setVisible(
+            (not self.full or self.window.isHidden())
+            and any(not t.isHidden() for t in self.tiles.values())
+        )
         self.motion.stop()
         if animate and not updates.flag("reduced-motion"):
             self.motion.setStartValue(self.window.geometry())
@@ -411,7 +546,9 @@ class Shell(QWidget):
         if self.motion.state() == QPropertyAnimation.Running:
             self.position()
         self.window.hide()
-        self.dock.show()
+        self.dock.setVisible(any(not t.isHidden() for t in self.tiles.values()))
+        if hasattr(self, "timer"):
+            self.timer.stop()
         self.tiles["block"].setProperty("active", False)
         self.tiles["block"].update()
         self.app_title.setText("Desktop")
@@ -419,7 +556,11 @@ class Shell(QWidget):
     def restore_app(self):
         self.window.show()
         self.app_title.setText("Server Manager")
-        self.dock.setVisible(not self.full)
+        self.dock.setVisible(
+            not self.full and any(not t.isHidden() for t in self.tiles.values())
+        )
+        if hasattr(self, "timer") and not self.timer.isActive():
+            self.timer.start()
         self.tiles["block"].setProperty("active", True)
         self.tiles["block"].update()
 
@@ -443,6 +584,9 @@ class Shell(QWidget):
                 ("Backups", lambda: self.navigate("Backups")),
             ],
             "View": [
+                ("Control Center", self.quick),
+                ("Notifications", self.notifications),
+                ("Customize Dock…", self.customize_dock),
                 ("Overview", lambda: self.navigate("Overview")),
                 ("System Settings", lambda: self.navigate("System")),
                 ("Server preferences", lambda: self.navigate("Preferences")),
@@ -450,6 +594,7 @@ class Shell(QWidget):
                 ("Refresh", lambda: self.navigate(self.view)),
             ],
             "Window": [
+                ("All windows", self.overview),
                 ("App launcher", self.launcher),
                 ("Maximize / Restore", self.zoom),
                 ("Minimize", self.hide_app),
@@ -526,12 +671,17 @@ class Shell(QWidget):
 
         d = QDialog(self, Qt.Dialog | Qt.FramelessWindowHint)
         d.setObjectName("oryonSearch")
+        d.setAttribute(Qt.WA_TranslucentBackground)
         d.setStyleSheet(
-            "QDialog#oryonSearch {background:#202430;border:1px solid #52596b;}"
+            "QDialog#oryonSearch {background:transparent;}"
+            "QFrame#searchBody {background:#202430;border:1px solid #59637b;border-radius:20px;}"
         )
         d.setWindowTitle("ORYON Search")
         d.setMinimumWidth(560)
-        lay = QVBoxLayout(d)
+        outer = QVBoxLayout(d)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body, lay = frame("searchBody", vertical=True)
+        outer.addWidget(body)
         lay.setContentsMargins(22, 16, 22, 22)
         lay.setSpacing(14)
         title = QHBoxLayout()
@@ -551,7 +701,8 @@ class Shell(QWidget):
         lay.addLayout(title)
         q = QLineEdit()
         q.addAction(icon("search"), QLineEdit.LeadingPosition)
-        q.setPlaceholderText("Search apps, settings and servers")
+        q.setPlaceholderText("Search apps, settings, servers and actions")
+        q.setAccessibleName("Search ORYON")
         q.setClearButtonEnabled(True)
         lay.addWidget(q)
         stack = QStackedWidget()
@@ -561,6 +712,7 @@ class Shell(QWidget):
         grid.setVerticalSpacing(12)
         stack.addWidget(apps)
         results = QListWidget()
+        results.setAccessibleName("Search results")
         stack.addWidget(results)
         entries = []
         chosen = []
@@ -571,6 +723,7 @@ class Shell(QWidget):
 
         terms = {"settings": "System", "circle-arrow-up": "Updates"}
         for i, (a, title, s, f, fn) in enumerate(self.apps):
+            fn = lambda app=self.apps[i]: self.activate_app(app)
             col = QVBoxLayout()
             b = DockIcon(a, title, s, f, lambda action=fn: choose(action))
             b.setAutoDefault(False)
@@ -593,14 +746,51 @@ class Shell(QWidget):
                         SECTIONS[key][2],
                     )
                 )
+        for title, sym, fn, keywords in (
+            ("Control Center", "sliders-horizontal", self.quick, "quick controls"),
+            ("Notifications", "archive", self.notifications, "quiet mode history"),
+            (
+                "Customize Dock",
+                "layout-dashboard",
+                self.customize_dock,
+                "pin apps shortcuts",
+            ),
+            ("All windows", "monitor", self.overview, "switch window overview"),
+            ("New server", "server", self.new, "create"),
+        ):
+            entries.append((title, "Action", sym, fn, keywords))
         for name in c.names():
             entries.append(
                 (
                     name,
                     "Server",
                     "box",
-                    lambda n=name: (self.restore_app(), self.reload(n)),
+                    lambda n=name: self.server_page(n, "Server"),
                     "",
+                )
+            )
+            for title, target, symbol, keywords in (
+                ("Logs", "Console", "terminal", "console"),
+                ("Backups", "Backups", "archive", "back up backup restore"),
+                ("Worlds", "Worlds", "box", "world"),
+                ("Files", "Files", "folder", "files"),
+            ):
+                entries.append(
+                    (
+                        name + " · " + title,
+                        "Server",
+                        symbol,
+                        lambda n=name, k=target: self.server_page(n, k),
+                        keywords,
+                    )
+                )
+            entries.append(
+                (
+                    "Copy local address · " + name,
+                    "Action",
+                    "network",
+                    lambda n=name: self.copy_address(n),
+                    "ip lan port",
                 )
             )
 
@@ -610,8 +800,17 @@ class Shell(QWidget):
             stack.setCurrentIndex(int(bool(query)))
             if not query:
                 return
-            for i, (name, group, symbol, fn, keywords) in enumerate(entries):
-                if query in name.casefold() or query in keywords:
+            ranked = sorted(
+                enumerate(entries),
+                key=lambda pair: (
+                    pair[1][0].casefold() != query,
+                    not pair[1][0].casefold().startswith(query),
+                ),
+            )
+            for i, (name, group, symbol, fn, keywords) in ranked:
+                if all(
+                    word in (name + " " + keywords).casefold() for word in query.split()
+                ):
                     item = QListWidgetItem(
                         icon(symbol, "#9eb8ff"), f"{name}     ·     {group}"
                     )
@@ -688,10 +887,8 @@ class Shell(QWidget):
         if os.environ.get("ORYON_SHELL"):
             menu.addSeparator()
             menu.addAction("Hosting mode", self.hosting_mode)
-            if shutil.which("swaylock") and not system.live():
-                menu.addAction(
-                    "Lock screen", lambda: self.spawn("swaylock", "-c", "121626")
-                )
+            if lockscreen.available():
+                menu.addAction("Lock screen\tCtrl+Alt+L", lambda: lockscreen.lock(self))
             menu.addSeparator()
 
             from .power_ui import actions

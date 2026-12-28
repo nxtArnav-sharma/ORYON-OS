@@ -85,3 +85,65 @@ class ShellTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(w.rect().contains(w.dock.geometry()))
             self.assertFalse(w.dock.geometry().intersects(w.window.geometry()))
+
+    def test_action_search(self):
+        w = self.desktop
+        self.search("logs Dawn")
+        self.assertEqual((w.view, w.current), ("Console", "Dawn"))
+        self.search("back up Dawn")
+        self.assertEqual(w.view, "Backups")
+        with patch.object(w, "copy_address") as copied:
+            self.search("copy address Dawn")
+            copied.assert_called_once_with("Dawn")
+
+    def test_dock_and_timers(self):
+        from oryon.visual import Monitor
+
+        w = self.desktop
+        monitor = w.pages.currentWidget().findChild(Monitor)
+        self.assertTrue(monitor.timer.isActive())
+        w.hide_app()
+        self.assertFalse(monitor.timer.isActive())
+        self.assertFalse(w.timer.isActive())
+        w.restore_app()
+        self.assertTrue(monitor.timer.isActive())
+        width = w.dock.width()
+        w.remove_tile("terminal")
+        self.assertTrue(w.tiles["terminal"].isHidden())
+        self.assertLess(w.dock.width(), width)
+        self.assertTrue(updates.flag("unpinned-terminal"))
+        with (
+            patch.object(w.windows, "focus", return_value=True) as focus,
+            patch.object(w, "spawn") as spawn,
+        ):
+            self.search("terminal")
+            focus.assert_called_once_with("terminal")
+            spawn.assert_not_called()
+
+    def test_click_notification(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QListWidget
+        from oryon import events
+
+        self.desktop.notify("crash", "Dawn")
+
+        def click():
+            rows = self.app.activeModalWidget().findChild(QListWidget)
+            rows.itemActivated.emit(rows.currentItem())
+
+        QTimer.singleShot(0, click)
+        self.desktop.notifications()
+        self.assertFalse(events.unread())
+        self.assertEqual(self.desktop.view, "Console")
+
+    def test_lock_art_and_live_guard(self):
+        from PySide6.QtCore import QSize
+        from oryon import lockscreen
+
+        size = QSize(800, 570)
+        self.assertEqual(lockscreen.background(size).size(), size)
+        with (
+            patch.dict(os.environ, ORYON_SHELL="1", WAYLAND_DISPLAY="wayland-0"),
+            patch("oryon.system.live", return_value=True),
+        ):
+            self.assertFalse(lockscreen.available())

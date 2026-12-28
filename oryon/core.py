@@ -295,6 +295,12 @@ def _start(name):
             "StartLimitIntervalSec=300",
             "-p",
             "StartLimitBurst=3",
+            *(
+                ["-p", f"ExecStopPost=-/usr/local/bin/oryon server-exit {name}"]
+                if Path("/usr/local/bin/oryon").is_file()
+                and "ORYON_HOME" not in os.environ
+                else []
+            ),
             "/bin/sh",
             "-c",
             'exec "$@" nogui <>../stdin >>../console.log 2>&1',

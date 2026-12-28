@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QSlider,
 )
 
-from . import VERSION, core, host, system, updates
+from . import VERSION, appearance, core, host, system, updates
 from .visual import frame, icon, memory
 
 
@@ -53,8 +53,11 @@ class Toggle(QCheckBox):
             self.text(),
         )
         x, y = self.width() - 40, (self.height() - 20) // 2
-        painter.setPen(QPen(QColor("#8ebdff"), 2) if self.hasFocus() else Qt.NoPen)
-        painter.setBrush(QColor("#347dee" if self.isChecked() else "#5a6070"))
+        theme = getattr(self.window(), "theme", None)
+        border = self.palette().windowText().color()
+        painter.setPen(QPen(border, 2) if self.hasFocus() else Qt.NoPen)
+        active = theme.accent if theme else "#347dee"
+        painter.setBrush(QColor(active if self.isChecked() else "#5a6070"))
         painter.drawRoundedRect(x, y, 36, 20, 10, 10)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#ffffff"))
@@ -177,7 +180,12 @@ class ControlCenter:
 
         def go(title, k):
             b = btn("  " + title, lambda: self.navigate(k))
-            b.setIcon(icon(system.SECTIONS[k], "#71f4ff"))
+            b.setIcon(
+                icon(
+                    system.SECTIONS[k],
+                    self.theme.accent if self.theme.light else self.theme.bright,
+                )
+            )
             return b
 
         if self.admin_task:
@@ -198,6 +206,7 @@ class ControlCenter:
                 go("Storage", "Storage"),
                 go("Software updates", "Updates"),
             )
+            appearance.profile(self, card)
             if system.persistent():
                 note(
                     "Persistent live system. Keep the boot image and data disk together. This preview signs in automatically."
@@ -216,6 +225,7 @@ class ControlCenter:
                     go("Refresh", "System"),
                 )
             zones = combo(sorted(available_timezones()) or ["UTC"])
+            zones.setAccessibleName("Time zone")
             zone = (
                 system.read("timedatectl", "show", "-p", "Timezone", "--value") or "UTC"
             )
@@ -250,6 +260,35 @@ class ControlCenter:
                         ),
                     ),
                 )
+                if os.getenv("ORYON_SHELL"):
+                    from . import lockscreen
+
+                    if lockscreen.available():
+                        card(
+                            "Screen lock",
+                            "Ctrl+Alt+L locks the desktop. Servers keep running.",
+                            btn(
+                                "Lock now",
+                                lambda: lockscreen.lock(self.desktop or self),
+                            ),
+                        )
+                    elif not shutil.which("swaylock"):
+                        card(
+                            "Screen lock",
+                            "Install the optional Debian screen locker to use your login password.",
+                            btn(
+                                "Install swaylock…",
+                                lambda: self.admin(
+                                    "Install screen locker",
+                                    [
+                                        "/usr/bin/apt-get",
+                                        "install",
+                                        "--no-install-recommends",
+                                        "swaylock",
+                                    ],
+                                ),
+                            ),
+                        )
         elif key == "Network":
             devices, ips, wifi = system.network()
             card(
@@ -304,6 +343,7 @@ class ControlCenter:
                     networks = getattr(self, "access_points", None)
                     if networks:
                         choices = combo([])
+                        choices.setAccessibleName("Available Wi-Fi networks")
                         for active, power, ssid, security, address in networks:
                             choices.addItem(
                                 f"{'Connected · ' if active else ''}{ssid}   ·   {power}%   ·   {security}",
@@ -378,6 +418,7 @@ class ControlCenter:
             )
             if volume is not None:
                 slider = QSlider(Qt.Horizontal)
+                slider.setAccessibleName("Output volume")
                 slider.setRange(0, 100)
                 slider.setValue(volume)
                 current = label(str(volume) + "%")
@@ -406,6 +447,63 @@ class ControlCenter:
                 btn("Open audio mixer", lambda: self.spawn("foot", "alsamixer"))
             )
             toggle("Mute startup chime", "mute")
+        elif key == "Appearance":
+            appearance.appearance_page(self, card, go)
+        elif key == "Accessibility":
+            visual = card(
+                "Vision", "Apply to ORYON desktop controls and System Settings."
+            )
+            for text, name in (
+                ("Larger text", "large-text"),
+                ("High contrast", "high-contrast"),
+                ("Reduce motion", "reduced-motion"),
+            ):
+                switch = Toggle(text)
+                switch.setChecked(updates.flag(name))
+                switch.toggled.connect(lambda on, pref=name: updates.flag(pref, on))
+                if name != "reduced-motion":
+                    switch.toggled.connect(lambda _: self.apply_text())
+                visual.addWidget(switch)
+            if os.getenv("LABWC_PID") and os.getenv("ORYON_SHELL"):
+                from . import hotkeys
+
+                touchpad = card("Trackpad")
+                try:
+                    natural, tap = hotkeys.touchpad()
+                except (OSError, RuntimeError, ValueError) as exc:
+                    touchpad.addWidget(label(str(exc), "hint"))
+                else:
+                    for text, name, current in (
+                        ("Natural scrolling", "natural", natural),
+                        ("Tap to click", "tap", tap),
+                    ):
+                        switch = Toggle(text)
+                        switch.setChecked(current)
+                        switch.toggled.connect(
+                            lambda on, option=name: self.work(
+                                lambda: hotkeys.touchpad(**{option: on})
+                            )
+                        )
+                        touchpad.addWidget(switch)
+            card(
+                "Keyboard navigation",
+                "Tab and Shift+Tab     Move between controls\n"
+                "Space     Press a button or toggle a switch\n"
+                "Ctrl+F     Search settings\n"
+                "Ctrl+Page Up / Page Down     Switch sections\n"
+                "Ctrl+W     Close System Settings",
+            )
+            if shutil.which("orca"):
+                card(
+                    "Screen reader",
+                    "Orca reads supported applications aloud. Speech depends on the installed voice and accessibility services.",
+                    btn("Start Orca", lambda: self.spawn("orca")),
+                )
+            else:
+                card(
+                    "Screen reader",
+                    "Orca is unavailable in this session. The Start Orca button appears when Orca is installed.",
+                )
         elif key == "Display":
             for screen in QApplication.screens():
                 size = screen.size()
@@ -582,12 +680,3 @@ class ControlCenter:
                 )
             if Path("/run/reboot-required").exists():
                 note("A system restart is required. Save your data first.")
-
-    def apply_text(self):
-        from .visual import STYLE
-
-        QApplication.instance().setStyleSheet(
-            STYLE.replace("font:14px", "font:16px")
-            if updates.flag("large-text")
-            else STYLE
-        )

@@ -16,22 +16,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, network, system, updates
+from . import VERSION, appearance, network, system, updates
 from .control_center import ControlCenter, Toggle
 from .desktop import Job, btn, label, row
 from .shell import Shell
-from .visual import frame, icon, pix
+from .visual import STYLE, frame, icon, pix
 
 # A section's search terms include the names of controls inside it.
 SECTIONS = {
     "System": (
         "General",
         "#78869e",
-        "system about time date password user account setup",
+        "system about time date password user account setup profile name avatar",
     ),
     "Network": ("Network", "#2083e8", "wifi wi-fi ethernet internet bluetooth"),
     "Sound": ("Sound", "#dd5864", "volume audio startup chime mute"),
     "Display": ("Display", "#675bd1", "resolution wallpaper brightness text motion"),
+    "Appearance": (
+        "Appearance",
+        "#965cd6",
+        "accent color colour theme dark light wallpaper",
+    ),
+    "Accessibility": (
+        "Accessibility",
+        "#2372ce",
+        "vision high contrast larger text reduce motion keyboard screen reader orca speech trackpad touchpad natural scrolling tap to click",
+    ),
     "Power": (
         "Power",
         "#26a65f",
@@ -42,7 +52,6 @@ SECTIONS = {
 }
 
 PANEL_STYLE = """
-QWidget#systemSettings {background:#191c24;border:1px solid #515664;border-radius:15px;}
 QFrame#settingsRail {background:#242832;border-right:1px solid #383d49;border-top-left-radius:14px;border-bottom-left-radius:14px;}
 QFrame#card {background:#252933;border:1px solid #373b46;border-radius:12px;}
 QLabel#section {font-size:16px;font-weight:600;}
@@ -95,7 +104,7 @@ class TitleBar(QWidget):
             dot.setAccessibleName(caption)
             dot.setToolTip(caption)
             dot.setStyleSheet(
-                f"QPushButton {{padding:0;border:0;border-radius:6px;background:{color};}} QPushButton:hover {{border:2px solid #ffffff;}}"
+                f"QPushButton {{padding:0;border:0;border-radius:6px;background:{color};}} QPushButton:hover,QPushButton:focus {{border:2px solid #ffffff;}}"
             )
             bar.addWidget(dot)
         bar.addStretch()
@@ -131,7 +140,6 @@ class SettingsWindow(ControlCenter, QWidget):
         self.setWindowTitle("System Settings")
         self.setWindowIcon(icon("settings"))
         self.setObjectName("systemSettings")
-        self.setStyleSheet(PANEL_STYLE)
         area = self.screen().availableGeometry()
         self.resize(min(900, area.width() - 24), min(648, area.height() - 168))
         self.setMinimumSize(640, 460)
@@ -152,18 +160,52 @@ class SettingsWindow(ControlCenter, QWidget):
         # Wayland leaves translucent top-level widgets unfilled on some Qt builds.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QColor("#515664"))
-        painter.setBrush(QColor("#191c24"))
+        painter.setPen(QColor(self.theme.border))
+        painter.setBrush(QColor(self.theme.background))
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 15, 15)
         painter.end()
+
+    def apply_profile(self):
+        if self.desktop and hasattr(self.desktop, "account"):
+            account = self.desktop.account
+            name = appearance.display_name()
+            short = account.fontMetrics().elidedText(name, Qt.ElideRight, 107)
+            account.setText("  " + short.replace("&", "&&"))
+            account.setAccessibleName(name)
+            account.setToolTip(name)
+            account.setIcon(appearance.badge(self.theme.accent, name))
+
+    def apply_text(self):
+        from PySide6.QtWidgets import QApplication
+
+        self.theme = appearance.Theme()
+        app = QApplication.instance()
+        style = self.theme.global_style(STYLE)
+        if style != app.styleSheet():
+            app.setStyleSheet(style)
+        app.setProperty("oryonLight", self.theme.light)
+        if self.desktop:
+            self.desktop.pages.setStyleSheet(self.theme.manager())
+        self.apply_profile()
+        if hasattr(self, "content"):
+            self.content.setStyleSheet(self.theme.panel(PANEL_STYLE))
+        self.update()
 
     def build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(1, 1, 1, 1)
         outer.setSpacing(0)
-        outer.addWidget(TitleBar(self))
+        # Keep settings colors local. Dialogs parented to this window keep
+        # the desktop palette, including the power confirmation.
+        self.content = QWidget()
+        self.content.setStyleSheet(self.theme.panel(PANEL_STYLE))
+        outer.addWidget(self.content)
+        stack = QVBoxLayout(self.content)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(0)
+        stack.addWidget(TitleBar(self))
         body = QHBoxLayout()
-        outer.addLayout(body, 1)
+        stack.addLayout(body, 1)
         body.setSpacing(0)
         rail, left = frame("settingsRail", True, 12, 4)
         rail.setFixedWidth(210)
@@ -171,30 +213,51 @@ class SettingsWindow(ControlCenter, QWidget):
         self.query = QLineEdit()
         self.query.setObjectName("filter")
         self.query.setPlaceholderText("Search settings")
+        self.query.setAccessibleName("Search settings")
         self.query.setClearButtonEnabled(True)
         self.query.textChanged.connect(self.filter_sections)
         self.query.returnPressed.connect(self.open_match)
         left.addWidget(self.query)
         left.addSpacing(10)
+        categories = self.categories = QScrollArea()
+        categories.setWidgetResizable(True)
+        categories.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        categories.setFocusPolicy(Qt.NoFocus)
+        left.addWidget(categories, 1)
+        choices = QWidget()
+        items = QVBoxLayout(choices)
+        items.setContentsMargins(0, 0, 0, 0)
+        items.setSpacing(4)
+        categories.setWidget(choices)
         self.nav = {}
         for key, (name, color, _) in SECTIONS.items():
             b = btn("  " + name, lambda k=key: self.open_section(k), "setting")
             b.setCheckable(True)
+            b.setAccessibleName(name)
             b.setIcon(tile(system.SECTIONS[key], color))
             b.setIconSize(QSize(23, 23))
             b.setCursor(Qt.PointingHandCursor)
             self.nav[key] = b
-            left.addWidget(b)
+            items.addWidget(b)
         self.no_matches = label("No matching settings", "hint")
         self.no_matches.hide()
-        left.addWidget(self.no_matches)
-        left.addStretch()
+        items.addWidget(self.no_matches)
+        items.addStretch()
         left.addWidget(label("ORYON OS   " + VERSION, "muted"))
         self.scroll = QScrollArea()
+        self.scroll.setAccessibleName("Settings controls")
         self.scroll.setWidgetResizable(True)
         body.addWidget(self.scroll, 1)
         QShortcut("Ctrl+F", self, activated=self.query.setFocus)
         QShortcut("Ctrl+W", self, activated=self.close)
+        QShortcut("Ctrl+PgDown", self, activated=lambda: self.step(1))
+        QShortcut("Ctrl+PgUp", self, activated=lambda: self.step(-1))
+
+    def step(self, delta):
+        keys = list(self.nav)
+        key = keys[(keys.index(self.view) + delta) % len(keys)]
+        self.open_section(key)
+        self.nav[key].setFocus()
 
     def filter_sections(self, text):
         for key, button in self.nav.items():
@@ -229,6 +292,7 @@ class SettingsWindow(ControlCenter, QWidget):
         self.view = key
         for name, button in self.nav.items():
             button.setChecked(name == key)
+        self.categories.ensureWidgetVisible(self.nav[key], 0, 4)
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(12)
@@ -329,6 +393,7 @@ class SettingsWindow(ControlCenter, QWidget):
             self.desktop.indicator.setVisible(bool(value))
             if value:
                 self.desktop.indicator.setText("Update " + value[0])
+                self.desktop.notify("update", value[0])
         if self.view == "Updates" and not self.job:
             self.showpage("Updates")
         if error:

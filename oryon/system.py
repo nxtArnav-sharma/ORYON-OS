@@ -12,6 +12,8 @@ SECTIONS = {
     "Network": "network",
     "Sound": "volume-2",
     "Display": "monitor",
+    "Appearance": "sliders-horizontal",
+    "Accessibility": "users",
     "Power": "battery-full",
     "Storage": "hard-drive",
     "Updates": "circle-arrow-up",

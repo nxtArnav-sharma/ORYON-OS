@@ -30,6 +30,7 @@ def main():
         "restart",
         "stop",
         "logs",
+        "server-exit",
         "command",
         "backup",
         "restore",
@@ -101,6 +102,13 @@ def main():
         print(network.update() or "Up to date")
         return
     n = args.name
+    if a == "server-exit":
+        import os
+        from . import events
+
+        if os.getenv("SERVICE_RESULT") not in (None, "success") and n in core.names():
+            events.post("crash", n)
+        return
     if a == "snapshot":
         return print(vault.snapshot(n))
     if a == "maintenance":

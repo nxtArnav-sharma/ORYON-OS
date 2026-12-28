@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import core as c
-from . import worlds
+from . import events, worlds
 
 INDEX = "oryon-backup.json"
 EXTRAS = {"instance.json", "modrinth.json", "java-args"}
@@ -83,6 +83,7 @@ def verify(file):
         return len(files)
 
 
+@events.record("backup")
 @c.exclusive
 def snapshot(name, destination=None):
     return _snapshot(name, destination)
@@ -182,6 +183,7 @@ def clone(name, target, port):
     return recover(snapshot(name), target, port)
 
 
+@events.record("backup")
 @c.exclusive
 def maintenance(name, keep=7):
     c.check(1 <= keep <= 365, "Invalid retention.")

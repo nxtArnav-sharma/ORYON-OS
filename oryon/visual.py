@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QPushButton,
@@ -316,7 +317,7 @@ class DockIcon(QPushButton):
 
     def slide(self, x):
         self.anim.stop()
-        if updates.flag("reduced-motion"):
+        if updates.flag("reduced-motion") or updates.flag("no-magnify"):
             self.move_icon(0)
             return
         self.anim.setStartValue(float(self.shift))
@@ -341,8 +342,8 @@ class DockIcon(QPushButton):
         if self.hasFocus() and self.window().isActiveWindow():
             p.setPen(QPen(QColor("#85d8ff"), 2))
             p.drawRoundedRect(QRectF(2, 2, 52, 52), 15, 15)
-        s = 46 + 6 * self.shift - 3 * self.isDown()
-        p.translate((56 - s) / 2, (56 - s) / 2 - 2 * self.shift)
+        s = 44 + 10 * self.shift - 3 * self.isDown()
+        p.translate((56 - s) / 2, (56 - s) / 2 - self.shift)
         p.scale(s / 48, s / 48)
         grad = QLinearGradient(0, 0, 4, 48)
         grad.setColorAt(0, QColor(self.start))
@@ -380,10 +381,12 @@ class Metric(QFrame):
         self.setFixedHeight(87)
         self.history = []
         self.title, self.symbol, self.color = title, symbol, color
+        self.setAccessibleName(title)
         self.value = "—"
 
     def sample(self, value, ratio):
         self.value = value
+        self.setAccessibleDescription(value)
         self.history = (self.history + [max(0, min(1, ratio))])[-28:]
         self.update()
 
@@ -391,8 +394,10 @@ class Metric(QFrame):
         super().paintEvent(e)
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        p.drawPixmap(14, 14, 20, 20, pix(self.symbol))
-        p.setPen(QColor(TEXT))
+        light = QApplication.instance().property("oryonLight")
+        ink = "#192337" if light else TEXT
+        p.drawPixmap(14, 14, 20, 20, pix(self.symbol, ink))
+        p.setPen(QColor(ink))
         font = p.font()
         font.setPixelSize(14)
         p.setFont(font)
@@ -414,11 +419,11 @@ class Metric(QFrame):
                     line.lineTo(*pos)
                 else:
                     line.moveTo(*pos)
-            p.setPen(QPen(QColor(self.color), 1.7))
+            col = QColor(self.color).darker(165) if light else QColor(self.color)
+            p.setPen(QPen(col, 1.7))
             p.drawPath(line)
             line.lineTo(right, 75)
             line.lineTo(x, 75)
-            col = QColor(self.color)
             col.setAlpha(33)
             p.fillPath(line, col)
         p.end()
@@ -443,8 +448,16 @@ class Monitor(QWidget):
             layout.addWidget(widget, 1)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sample)
-        self.timer.start(2000)
+        self.timer.setInterval(2000)
         self.sample()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def sample(self):
         if not self.isVisible() and self.metrics[-1].history:

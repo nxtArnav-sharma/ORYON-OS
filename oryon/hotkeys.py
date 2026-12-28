@@ -138,7 +138,7 @@ def brightness(delta=0):
     raise RuntimeError("No laptop backlight detected.")
 
 
-def _bindings():
+def _bindings(natural=False, tap=True, *, legacy=False):
     from xml.etree import ElementTree as ET
 
     root = ET.Element("labwc_config")
@@ -154,29 +154,83 @@ def _bindings():
             name="Execute",
             command=f"/usr/bin/python3 -IS ~/.config/oryon/media.py {action}",
         )
+    if not legacy:
+        # Keep labwc's Alt+Tab and Super+arrow defaults. Make edge snapping
+        # easier to discover when moving a window with a small trackpad.
+        switcher = ET.SubElement(
+            root, "windowSwitcher", show="yes", preview="yes", outlines="yes"
+        )
+        fields = ET.SubElement(switcher, "fields")
+        ET.SubElement(fields, "field", content="trimmed_identifier", width="30%")
+        ET.SubElement(fields, "field", content="title", width="70%")
+        snapping = ET.SubElement(root, "snapping")
+        ET.SubElement(snapping, "range").text = "14"
+        overlay = ET.SubElement(snapping, "overlay")
+        ET.SubElement(overlay, "enabled").text = "yes"
+        delay = ET.SubElement(overlay, "delay")
+        ET.SubElement(delay, "outer").text = "140"
+        ET.SubElement(delay, "inner").text = "350"
+        device = ET.SubElement(
+            ET.SubElement(root, "libinput"), "device", category="touchpad"
+        )
+        ET.SubElement(device, "naturalScroll").text = "yes" if natural else "no"
+        ET.SubElement(device, "tap").text = "yes" if tap else "no"
     ET.indent(root)
     return "<!-- ORYON media keys -->\n" + ET.tostring(root, encoding="unicode") + "\n"
 
 
-def _install(home):
+def _managed(config):
+    # Only accept exact P4/P5 output. Never overwrite custom labwc rules.
+    if not config.is_symlink():
+        if not config.exists():
+            return None, False, True
+        current = config.read_text()
+        if current == _bindings(legacy=True):
+            return current, False, True
+        natural = "<naturalScroll>yes</naturalScroll>" in current
+        tap = "<tap>yes</tap>" in current
+        if current == _bindings(natural, tap):
+            return current, natural, tap
+    raise RuntimeError(
+        "Custom labwc configuration detected. Existing shortcuts preserved."
+    )
+
+
+def _install(home, natural=None, tap=None):
     from importlib.resources import files
 
     from .updates import atomic
 
     config = home / ".config/labwc/rc.xml"
     helper = home / ".config/oryon/media.py"
-    desired = _bindings()
-    if config.is_symlink() or (config.exists() and config.read_text() != desired):
-        # Never replace an existing custom keyboard, mouse or window configuration.
-        raise RuntimeError(
-            "Custom labwc configuration detected. Existing shortcuts preserved."
-        )
+    current, old_natural, old_tap = _managed(config)
+    natural = old_natural if natural is None else bool(natural)
+    tap = old_tap if tap is None else bool(tap)
+    desired = _bindings(natural, tap)
     source = files("oryon").joinpath("hotkeys.py").read_text(encoding="utf-8")
     if not helper.is_file() or helper.read_text() != source:
         atomic(helper, source)
-    if not config.exists():
+    if current != desired:
         atomic(config, desired)
-        _run("labwc", "--reconfigure")
+        try:
+            _run("labwc", "--reconfigure")
+        except (OSError, RuntimeError):
+            if config.read_text() == desired:
+                if current is None:
+                    config.unlink()
+                else:
+                    atomic(config, current)
+            raise
+    return natural, tap
+
+
+def touchpad(natural=None, tap=None):
+    """Read or change the active user's managed labwc touchpad settings."""
+    if natural is None and tap is None:
+        return _managed(Path.home() / ".config/labwc/rc.xml")[1:]
+    if not (os.environ.get("ORYON_SHELL") and os.environ.get("LABWC_PID")):
+        raise RuntimeError("Touchpad settings require an ORYON desktop session.")
+    return _install(Path.home(), natural, tap)
 
 
 def _feedback_path():
@@ -225,7 +279,7 @@ def activate(window=None):
         _install(Path.home())
         if window is not None and os.environ.get("XDG_RUNTIME_DIR"):
             _hud(window)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, UnicodeError) as exc:
         print(f"ORYON media keys: {exc}", file=sys.stderr)
 
 

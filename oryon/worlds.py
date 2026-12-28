@@ -11,8 +11,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import core as c
+from . import events
 
 
+@events.record("backup")
 @c.exclusive
 def backup(name):
     return _backup(name)
@@ -102,6 +104,7 @@ def entries(source):
                     yield m.name, m.size, lambda m=m: z.extractfile(m)
 
 
+@events.record("restore")
 @c.exclusive
 def restore(name, source):
     c.stopped(name)
