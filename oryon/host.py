@@ -70,6 +70,12 @@ def available_mb():
 
 
 def headroom(name, cfg):
+    c.check(
+        not updates.flag("hosting-fault"),
+        "Starts paused after a safety alert. Review System Settings → Power.",
+    )
+    if updates.flag("critical-stop") and critical():
+        raise ValueError("Reconnect AC power before starting a server.")
     free = available_mb()
     if free is not None:
         c.check(
@@ -94,6 +100,10 @@ def unit_dir():
 
 def schedule(name, hour, keep, login):
     c.config(name)
+    c.check(
+        "ORYON_HOME" not in os.environ,
+        "Scheduled jobs require the default server location.",
+    )
     c.check(hour in range(-1, 24) and 1 <= keep <= 365, "Invalid schedule.")
     c.check(
         (Path("/usr/local/bin/oryon")).is_file(), "Requires installed ORYON launcher."
@@ -149,19 +159,35 @@ def tasks(name):
 
 def dashboard():
     import select
+    from . import hosting
 
     while True:
         print("\033[H\033[2J\033[1;36m  ORYON OS    /    HOSTING MODE\033[0m")
         print(
             f"\n  {time.strftime('%H:%M:%S')}    Available memory  {available_mb()} MiB\n"
         )
-        for name in c.names():
-            cfg = c.config(name)
-            print(
-                f"  {name:22} {c.state(name):12} {cfg['software']:12} {cfg['port']:6}   {cfg['ram']} MiB"
-            )
+        print(
+            "  SERVER                  STATE          PLAYERS    HEAP     BACKUP    RESTART"
+        )
+        print("  " + "─" * 74)
+        for name, state, count in hosting.status():
+            try:
+                cfg = c.config(name)
+                hour = tasks(name)["hour"]
+                schedule = f"{hour:02d}:00" if hour != -1 else "Off"
+                restart = "auto" if cfg.get("recover") else "manual"
+                online = "?" if count is None and state == "Running" else count
+                print(
+                    f"  {name:23} {state:13} {online if online is not None else '—':7}   {int(cfg['ram']):5} MiB   {schedule}  ·  {restart}"
+                )
+            except (OSError, ValueError, TypeError, KeyError):
+                print(f"  {name:23} Check server configuration")
+        print()
         print("  " + "    ".join(health()))
-        print("\n  Press Enter to return to the desktop.", flush=True)
+        print(
+            "\n  ? Player count unavailable    ·    Refreshes every 10s    ·    Enter to exit",
+            flush=True,
+        )
         if select.select([sys.stdin], [], [], 10)[0]:
             return
 
@@ -190,7 +216,12 @@ def enter():
 
 
 def health():
+    from . import hosting
+
     sensors = []
+    readings = list(hosting.temperatures())
+    if readings:
+        sensors.append(f"CPU  {max(t for t, _ in readings):.0f} °C")
     for file in Path("/sys/class/thermal").glob("thermal_zone*/temp"):
         try:
             temp = float(file.read_text()) / 1000
@@ -201,6 +232,12 @@ def health():
         except (ValueError, OSError):
             pass
     for bat in Path("/sys/class/power_supply").glob("BAT*"):
+        try:
+            sensors.append(
+                f"{bat.name}  {int((bat / 'capacity').read_text())}%  {(bat / 'status').read_text().strip()}"
+            )
+        except (ValueError, OSError):
+            pass
         for prefix in ("energy", "charge"):
             try:
                 full, design = [
@@ -209,18 +246,18 @@ def health():
                 ]
                 if design:
                     sensors.append(f"{bat.name} capacity  {full / design:.0%}")
-                break
+                    break
             except (ValueError, OSError):
                 pass
     return sensors
 
 
-def critical():
+def critical(threshold=8):
     for battery in Path("/sys/class/power_supply").glob("BAT*"):
         try:
             if (battery / "status").read_text().strip() == "Discharging" and int(
                 (battery / "capacity").read_text()
-            ) <= 8:
+            ) <= threshold:
                 return True
         except (ValueError, OSError):
             continue
@@ -230,12 +267,20 @@ def critical():
 def protect():
     if not updates.flag("critical-stop") or not critical():
         return
-    for n in c.names():
-        if c.state(n) == "Running":
-            try:
-                c.exclusive(c.stop_wait)(n)
-            except Exception as exc:
-                print(f"{n} could not be stopped: {exc}", file=sys.stderr)
+    from . import events, hosting
+
+    events.post("battery")
+    if not hosting.stop_servers():
+        raise RuntimeError("Some servers could not be stopped. Check Server Manager.")
+
+    if updates.flag("battery-shutdown") and critical(4):
+        from . import power
+
+        # Never trigger a password prompt or override another session's inhibitors.
+        if power.login("CanPowerOff") == "yes" and critical(4):
+            power._execute("poweroff", [], False)
+        else:
+            events.post("guard")
 
 
 def guard(enabled):
@@ -257,4 +302,6 @@ def guard(enabled):
         check=True,
         timeout=25,
     )
+    if not enabled:
+        updates.flag("battery-shutdown", False)
     updates.flag("critical-stop", enabled)

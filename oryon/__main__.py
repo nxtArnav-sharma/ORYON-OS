@@ -19,6 +19,8 @@ def main():
         "selftest",
         "dashboard",
         "protect",
+        "lid-watch",
+        "diagnostics",
         "upgrade",
         "rollback",
     ):
@@ -69,6 +71,14 @@ def main():
         from . import power
 
         return power.session(args.operation, args.servers)
+    if a == "lid-watch":
+        from . import hosting
+
+        return hosting.watch()
+    if a == "diagnostics":
+        from . import recovery
+
+        return print(recovery.report())
     if a == "protect":
         return host.protect()
     if a == "dashboard":
@@ -91,6 +101,10 @@ def main():
         print(f"Selected {selected}. Restart the desktop to apply.")
         return
     if not a or a in ("gui", "settings"):
+        if a != "settings":
+            from . import recovery
+
+            recovery.begin()
         from .desktop import run
 
         return run(settings_only=a == "settings")

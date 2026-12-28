@@ -693,7 +693,7 @@ class Window(ManagerTools, Shell):
             layout.addLayout(
                 row(
                     btn("Processes", lambda: self.spawn("foot", "top")),
-                    btn("Storage", self.files),
+                    btn("Storage", lambda: self.files(c.HOME)),
                 )
             )
         elif key == "Playit.gg":
@@ -817,7 +817,11 @@ class Window(ManagerTools, Shell):
             hint(str(c.path(n) / "game"))
             layout.addLayout(
                 row(
-                    btn("Open file manager", self.files, "primary"),
+                    btn(
+                        "Open file manager",
+                        lambda: self.files(c.path(n) / "game"),
+                        "primary",
+                    ),
                     btn("Edit configuration…", lambda: self.edit(n)),
                 )
             )
@@ -1000,7 +1004,7 @@ class Window(ManagerTools, Shell):
                     btn("Console", lambda: self.showpage("Console")),
                     btn(
                         "Open files",
-                        lambda: self.files(),
+                        lambda: self.files(c.path(n) / "game"),
                     ),
                 )
             )
@@ -1135,6 +1139,9 @@ def run(settings_only=False):
     configure(app, settings_only)
     app.setStyleSheet(STYLE)
     if settings_only:
+        from . import assist
+
+        assist.start(None)
         from .settings_window import SettingsWindow
 
         settings = SettingsWindow()
@@ -1142,9 +1149,13 @@ def run(settings_only=False):
         return app.exec()
     w = Window()
     if os.getenv("ORYON_SHELL") == "1":
-        from . import hotkeys
+        from . import hotkeys, lockscreen, laptop, recovery
 
         hotkeys.activate(w)
+        lockscreen.start(w)
+        laptop.start(w)
+        app.aboutToQuit.connect(w.end_helpers)
+        QTimer.singleShot(6500, w, lambda: recovery.healthy(w))
     w.showFullScreen() if os.environ.get("ORYON_SHELL") else w.showMaximized()
     if system.live() and not system.persistent() and os.getenv("ORYON_SHELL"):
         from .setup_ui import setup

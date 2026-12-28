@@ -144,40 +144,6 @@ def notifications(owner):
     owner.clocktick()
 
 
-def overview(owner):
-    dialog, layout, rows = panel(
-        owner, "Windows", "Switch with the arrow keys and Enter."
-    )
-    item(
-        rows,
-        "server",
-        "Server Manager",
-        "Minimized" if owner.window.isHidden() else owner.view,
-        ["block", 0],
-    )
-    if owner.settings.isVisible():
-        item(rows, "settings", "System Settings", owner.settings.view, ["settings", 0])
-    for handle, key, title in owner.windows.items():
-        item(
-            rows,
-            key if key in owner.tiles else "monitor",
-            title or "Window",
-            "Switch to window",
-            ["external", handle],
-        )
-
-    def activate(pair):
-        key, handle = pair
-        if key == "external":
-            owner.windows.activate(handle)
-        elif key == "settings":
-            owner.open_settings(owner.settings.view or "System")
-        else:
-            owner.restore_app()
-
-    pick(dialog, rows, activate)
-
-
 def dock_settings(owner, parent=None):
     dialog, layout, rows = panel(
         parent or owner,
@@ -199,6 +165,9 @@ def dock_settings(owner, parent=None):
     if not magnify.isEnabled():
         magnify.setText("Magnification off while Reduce Motion is enabled")
     layout.addWidget(magnify)
+    auto = QCheckBox("Automatically hide Dock  ·  Ctrl+Shift+Space to reveal")
+    auto.setChecked(updates.flag("dock-autohide"))
+    layout.addWidget(auto)
     done = QPushButton("Apply")
     done.setObjectName("primary")
     done.setAutoDefault(False)
@@ -214,5 +183,6 @@ def dock_settings(owner, parent=None):
                 "unpinned-" + row.data(Qt.UserRole), row.checkState() == Qt.Unchecked
             )
         updates.flag("no-magnify", not magnify.isChecked())
+        updates.flag("dock-autohide", auto.isChecked())
         owner.apply_dock()
     dialog.deleteLater()

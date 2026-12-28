@@ -56,6 +56,10 @@ class Theme:
         self.name = name if name in ACCENTS else "Blue"
         self.accent, self.bright = ACCENTS[self.name]
         self.light = updates.flag("light-settings")
+        if updates.flag("auto-theme"):
+            from datetime import datetime
+
+            self.light = 7 <= datetime.now().hour < 19
         self.contrast = updates.flag("high-contrast")
         self.large = updates.flag("large-text")
         self.background = "#f3f4f8" if self.light else "#191c24"
@@ -179,14 +183,19 @@ def appearance_page(window, card, go):
     )
 
     def choose_mode(name):
+        updates.flag("auto-theme", name == "Auto")
         updates.flag("light-settings", name == "Light")
         window.apply_text()
 
     mode.addLayout(
         choices(
             mode.parentWidget(),
-            ["Light", "Dark"],
-            "Light" if theme.light else "Dark",
+            ["Light", "Dark", "Auto"],
+            "Auto"
+            if updates.flag("auto-theme")
+            else "Light"
+            if theme.light
+            else "Dark",
             choose_mode,
         )
     )
@@ -208,7 +217,10 @@ def appearance_page(window, card, go):
             "Manage shortcuts and magnification in the desktop Dock.",
             btn("Customize Dock…", lambda: window.desktop.customize_dock(window)),
         )
+        from . import laptop
+
         wallpaper = card("Wallpaper")
+        laptop.gallery(window.desktop, wallpaper)
         wallpaper.addLayout(
             row(
                 btn("Choose image…", window.desktop.wallpaper),

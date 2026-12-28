@@ -138,7 +138,7 @@ def brightness(delta=0):
     raise RuntimeError("No laptop backlight detected.")
 
 
-def _bindings(natural=False, tap=True, *, legacy=False):
+def _bindings(natural=False, tap=True, *, legacy=False, p5=False):
     from xml.etree import ElementTree as ET
 
     root = ET.Element("labwc_config")
@@ -175,6 +175,36 @@ def _bindings(natural=False, tap=True, *, legacy=False):
         )
         ET.SubElement(device, "naturalScroll").text = "yes" if natural else "no"
         ET.SubElement(device, "tap").text = "yes" if tap else "no"
+        if not p5:
+            desks = ET.SubElement(root, "desktops", number="4")
+            ET.SubElement(desks, "popupTime").text = "680"
+            rules = ET.SubElement(root, "windowRules")
+            rule = ET.SubElement(
+                rules,
+                "windowRule",
+                identifier="org.oryonos.Desktop",
+                title="ORYON OS",
+                skipWindowSwitcher="yes",
+            )
+            ET.SubElement(rule, "action", name="ToggleOmnipresent")
+            for key, action in (
+                ("m", "ToggleMagnify"),
+                ("equal", "ZoomIn"),
+                ("minus", "ZoomOut"),
+            ):
+                bind = ET.SubElement(keyboard, "keybind", key="W-C-" + key)
+                ET.SubElement(bind, "action", name=action)
+            for key, dest in (
+                ("Left", "left"),
+                ("Right", "right"),
+                *[(str(i), str(i)) for i in range(1, 5)],
+            ):
+                for prefix, action in (
+                    ("W-C-", "GoToDesktop"),
+                    ("W-C-S-", "SendToDesktop"),
+                ):
+                    bind = ET.SubElement(keyboard, "keybind", key=prefix + key)
+                    ET.SubElement(bind, "action", name=action, to=dest)
     ET.indent(root)
     return "<!-- ORYON media keys -->\n" + ET.tostring(root, encoding="unicode") + "\n"
 
@@ -189,7 +219,7 @@ def _managed(config):
             return current, False, True
         natural = "<naturalScroll>yes</naturalScroll>" in current
         tap = "<tap>yes</tap>" in current
-        if current == _bindings(natural, tap):
+        if current in (_bindings(natural, tap), _bindings(natural, tap, p5=True)):
             return current, natural, tap
     raise RuntimeError(
         "Custom labwc configuration detected. Existing shortcuts preserved."

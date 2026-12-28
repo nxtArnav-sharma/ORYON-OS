@@ -141,12 +141,14 @@ def activate(directory, version):
     if previous == version:
         return version
     atomic(ROOT / "previous", previous)
+    for name in ("confirmed", "starting"):
+        (ROOT / name).unlink(missing_ok=True)
     atomic(active, version)
     return version
 
 
 @_transaction()
-def install(item):
+def install(item, progress=None):
     version, tag, _ = item
     core.check(
         tag in (version, "v" + version) and re.fullmatch(r"\d+\.\d+\.\d+", version),
@@ -157,18 +159,34 @@ def install(item):
         work = Path(tmp) / "release"
         work.mkdir()
         for filename, limit in [("oryon.pyz.sig", 4096), ("oryon.pyz", 32 * 1024**2)]:
+            if progress:
+                progress(
+                    "Downloading signature…"
+                    if filename.endswith(".sig")
+                    else "Downloading desktop…"
+                )
             url = f"https://github.com/{net.REPO}/releases/download/{tag}/{filename}"
             with net.fetch(url) as response, (work / filename).open("xb") as target:
                 data = response.read(limit + 1)
                 core.check(0 < len(data) <= limit, "Invalid package size.")
                 target.write(data)
+        if progress:
+            progress("Checking signature and testing the desktop…")
         return activate(work, version)
 
 
 @_transaction()
 def rollback():
+    return restore_previous()
+
+
+def restore_previous():
     core.check((ROOT / "previous").is_file(), "No previous release to restore.")
     previous = (ROOT / "previous").read_text().strip()
+    core.check(
+        previous == "system" or re.fullmatch(r"\d+\.\d+\.\d+", previous),
+        "Invalid recovery target.",
+    )
     if previous == "system":
         (ROOT / "active").unlink(missing_ok=True)
     else:

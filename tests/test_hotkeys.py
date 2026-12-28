@@ -22,8 +22,22 @@ class HardwareTests(unittest.TestCase):
         run.assert_called_once_with("labwc", "--reconfigure")
         keys = ET.parse(self.config).find("keyboard")
         self.assertIsNotNone(keys.find("default"))
-        self.assertEqual({k.get("key") for k in keys.findall("keybind")}, h.KEYS.keys())
-        for bind in keys.findall("keybind"):
+        binds = keys.findall("keybind")
+        expected = {"W-C-" + s for s in ("m", "equal", "minus")}
+        for prefix, action_name in [
+            ("W-C-", "GoToDesktop"),
+            ("W-C-S-", "SendToDesktop"),
+        ]:
+            for suffix in ("1", "2", "3", "4", "Left", "Right"):
+                expected.add(prefix + suffix)
+                self.assertEqual(
+                    keys.find(f"keybind[@key='{prefix + suffix}']/action").get("name"),
+                    action_name,
+                )
+        self.assertEqual({k.get("key") for k in binds}, h.KEYS.keys() | expected)
+        for bind in binds:
+            if bind.get("key") in expected:
+                continue
             action = bind.find("action")
             self.assertEqual(action.get("name"), "Execute")
             self.assertEqual(action.get("command").split()[-1], h.KEYS[bind.get("key")])

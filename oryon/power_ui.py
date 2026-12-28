@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
-from . import power, system
+from . import power, system, updates
 from .visual import AQUA, frame
 
 
@@ -68,6 +68,8 @@ def confirm(parent, action, active):
         if len(active) > 4:
             names += f" and {len(active) - 4} more"
         detail += f"\n\nPlayers will disconnect. ORYON will save and stop these servers first.\n{names}"
+        if updates.flag("shutdown-backup"):
+            detail += "\nA verified backup will be kept for each. A backup failure cancels this request."
     detail += "\n\nEnter your login password if prompted."
     body = QLabel(detail)
     body.setTextFormat(Qt.PlainText)

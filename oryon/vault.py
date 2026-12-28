@@ -89,15 +89,27 @@ def snapshot(name, destination=None):
     return _snapshot(name, destination)
 
 
-def _snapshot(name, destination=None, kind="manual"):
-    c.stopped(name)
-    root = c.path(name)
-    folder = Path(destination) if destination else c.BACKUPS / name / "full"
+def _preflight(root, folder):
+    """Estimate without compression, keeping a reserve for writes and ZIP overhead."""
     c.check(
         not folder.resolve().is_relative_to(root.resolve()),
         "Choose storage outside the server.",
     )
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    free = shutil.disk_usage(folder).free
+    required = 256 * 1024**2
+    for index, item in enumerate(_files(root), 1):
+        c.check(index < 150000, "Too many files for a verified backup.")
+        size = item.stat().st_size
+        required += size + size // 100 + 1024
+        c.check(required <= free, "Not enough free space for a verified backup.")
+
+
+def _snapshot(name, destination=None, kind="manual"):
+    c.stopped(name)
+    root = c.path(name)
+    folder = Path(destination) if destination else c.BACKUPS / name / "full"
+    _preflight(root, folder)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     out = folder / f"{name}-{kind}-{stamp}.zip"
     index = {}
@@ -113,6 +125,11 @@ def _snapshot(name, destination=None, kind="manual"):
                 )
                 with item.open("rb") as src, z.open(key, "w", force_zip64=True) as dst:
                     while chunk := src.read(1024**2):
+                        if src.tell() % (64 * 1024**2) == 0:
+                            c.check(
+                                shutil.disk_usage(folder).free > 256 * 1024**2,
+                                "Backup disk nearly full.",
+                            )
                         digest.update(chunk)
                         dst.write(chunk)
                 index[key] = digest.hexdigest()
@@ -124,6 +141,12 @@ def _snapshot(name, destination=None, kind="manual"):
         c.check(not out.exists(), "Backup filename conflict.")
         tmp.rename(out)
     return out
+
+
+@events.record("backup")
+def shutdown_snapshot(name):
+    """Called by the power controller while it holds the server locks."""
+    return _snapshot(name, kind="shutdown")
 
 
 def recover(source, name, port):
@@ -189,6 +212,9 @@ def maintenance(name, keep=7):
     c.check(1 <= keep <= 365, "Invalid retention.")
     running = c.state(name) == "Running"
     if running:
+        # Do not disconnect players if there is clearly no room. Recheck the
+        # stopped world after the server has flushed its final writes.
+        _preflight(c.path(name), c.BACKUPS / name / "full")
         c.stop_wait(name)
     try:
         file = _snapshot(name, kind="scheduled")

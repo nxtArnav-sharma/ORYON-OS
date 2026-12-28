@@ -6,7 +6,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 
-from . import core
+from . import core, updates
 
 ACTIONS = {"reboot": "Restart", "poweroff": "Shut Down"}
 
@@ -80,9 +80,24 @@ def _execute(action, expected, admin):
             running() == expected, "The running servers changed. Review and try again."
         )
         check_session()
+        archive = expected and updates.flag("shutdown-backup")
+        if archive:
+            from . import vault
+
+            for name in expected:
+                vault._preflight(core.path(name), core.BACKUPS / name / "full")
         for name in expected:
             print(f"Saving and stopping {name}…", flush=True)
             core.stop_wait(name)
+        if archive:
+            for name in expected:
+                print(f"Creating and verifying {name} backup…", flush=True)
+                try:
+                    vault.shutdown_snapshot(name)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Backup failed for {name}. Servers remain stopped. {exc}"
+                    ) from exc
         core.check(
             not running(), "A server started during shutdown. Check Server Manager."
         )

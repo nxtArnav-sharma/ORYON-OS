@@ -10,6 +10,8 @@ from . import core, updates
 
 # heading, destination, icon
 KINDS = {
+    "heat": ("Hosting stopped for temperature", "Power", "battery-full"),
+    "guard": ("Check closed-lid hosting", "Power", "battery-full"),
     "update": ("Update available", "Updates", "circle-arrow-up"),
     "crash": ("Server exited unexpectedly", "Console", "server"),
     "backup": ("Backup completed", "Backups", "archive"),
@@ -19,7 +21,7 @@ KINDS = {
     "restore": ("World restored", "Worlds", "box"),
     "restore-error": ("Restore failed", "Backups", "box"),
 }
-URGENT = {"crash", "battery", "disk", "backup-error", "restore-error"}
+URGENT = {"heat", "guard", "crash", "battery", "disk", "backup-error", "restore-error"}
 LIMIT = 40
 
 

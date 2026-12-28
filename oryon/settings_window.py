@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import VERSION, appearance, network, system, updates
+from . import VERSION, appearance, assist, network, system, updates
 from .control_center import ControlCenter, Toggle
 from .desktop import Job, btn, label, row
 from .shell import Shell
@@ -27,11 +27,15 @@ SECTIONS = {
     "System": (
         "General",
         "#78869e",
-        "system about time date password user account setup profile name avatar",
+        "system about time date password user account setup profile name avatar pin lock idle",
     ),
     "Network": ("Network", "#2083e8", "wifi wi-fi ethernet internet bluetooth"),
     "Sound": ("Sound", "#dd5864", "volume audio startup chime mute"),
-    "Display": ("Display", "#675bd1", "resolution wallpaper brightness text motion"),
+    "Display": (
+        "Display",
+        "#675bd1",
+        "resolution wallpaper brightness text motion night light",
+    ),
     "Appearance": (
         "Appearance",
         "#965cd6",
@@ -40,7 +44,7 @@ SECTIONS = {
     "Accessibility": (
         "Accessibility",
         "#2372ce",
-        "vision high contrast larger text reduce motion keyboard screen reader orca speech trackpad touchpad natural scrolling tap to click",
+        "vision high contrast larger text reduce motion keyboard screen reader orca speech trackpad touchpad natural scrolling tap to click gesture gestures zoom cursor slow sticky filters",
     ),
     "Power": (
         "Power",
@@ -48,7 +52,11 @@ SECTIONS = {
         "battery sleep energy hosting restart reboot shutdown shut down",
     ),
     "Storage": ("Storage", "#d9872d", "disk space files backups"),
-    "Updates": ("Software Update", "#3779dc", "github desktop debian updates upgrade"),
+    "Updates": (
+        "Software Update",
+        "#3779dc",
+        "github desktop debian updates upgrade diagnostics recovery",
+    ),
 }
 
 PANEL_STYLE = """
@@ -129,6 +137,7 @@ class TitleBar(QWidget):
 
 
 class SettingsWindow(ControlCenter, QWidget):
+    progress = Signal(str)
     # These utility methods have no manager state when supplied with a path.
     spawn = Shell.spawn
     files = Shell.files
@@ -148,6 +157,8 @@ class SettingsWindow(ControlCenter, QWidget):
         self.status = "Check for a signed ORYON desktop and Server Manager update."
         self.online = False
         self.last_check = 0
+        self.progress.connect(self.progress_message)
+        self.upgrading = False
         self.init_controls()
         self.apply_text()
         self.poll = QTimer(self)
@@ -180,15 +191,19 @@ class SettingsWindow(ControlCenter, QWidget):
 
         self.theme = appearance.Theme()
         app = QApplication.instance()
-        style = self.theme.global_style(STYLE)
+        style = self.theme.global_style(STYLE) + assist.colors(False)
         if style != app.styleSheet():
             app.setStyleSheet(style)
         app.setProperty("oryonLight", self.theme.light)
         if self.desktop:
-            self.desktop.pages.setStyleSheet(self.theme.manager())
+            self.desktop.pages.setStyleSheet(
+                self.theme.manager() + assist.colors(self.theme.light)
+            )
         self.apply_profile()
         if hasattr(self, "content"):
-            self.content.setStyleSheet(self.theme.panel(PANEL_STYLE))
+            self.content.setStyleSheet(
+                self.theme.panel(PANEL_STYLE) + assist.colors(self.theme.light)
+            )
         self.update()
 
     def build_ui(self):
@@ -198,7 +213,9 @@ class SettingsWindow(ControlCenter, QWidget):
         # Keep settings colors local. Dialogs parented to this window keep
         # the desktop palette, including the power confirmation.
         self.content = QWidget()
-        self.content.setStyleSheet(self.theme.panel(PANEL_STYLE))
+        self.content.setStyleSheet(
+            self.theme.panel(PANEL_STYLE) + assist.colors(self.theme.light)
+        )
         outer.addWidget(self.content)
         stack = QVBoxLayout(self.content)
         stack.setContentsMargins(0, 0, 0, 0)
@@ -345,12 +362,30 @@ class SettingsWindow(ControlCenter, QWidget):
     def receive(self, value, error):
         self.result = value, error
 
+    def progress_message(self, text):
+        if self.upgrading:
+            self.status = text
+            if self.view == "Updates":
+                self.showpage("Updates")
+
+    def upgrade(self, item):
+        if self.job or self.admin_task:
+            return
+        self.upgrading = True
+        self.work(lambda: updates.install(item, self.progress.emit), self.updated)
+
     def finish(self):
         self.setEnabled(True)
         self.setWindowTitle("System Settings")
         value, error = self.result
         callback = self.success
         self.success = self.job = None
+        if self.upgrading:
+            self.upgrading = False
+            if error:
+                self.status = "Update failed. Your current version is still active."
+                if self.view == "Updates":
+                    self.showpage("Updates")
         if error:
             QMessageBox.warning(self, "System Settings", error)
         elif callback:
@@ -401,7 +436,7 @@ class SettingsWindow(ControlCenter, QWidget):
         elif (
             value and updates.flag("automatic") and not self.job and not self.admin_task
         ):
-            self.work(lambda: updates.install(value), self.updated)
+            self.upgrade(value)
 
     def updated(self, version):
         self.release = None
@@ -410,7 +445,12 @@ class SettingsWindow(ControlCenter, QWidget):
             self.desktop.indicator.hide()
         if self.view == "Updates":
             self.showpage("Updates")
-        if not self.desktop or self.desktop.job or self.admin_task:
+        if (
+            not self.desktop
+            or self.desktop.job
+            or self.admin_task
+            or self.desktop.session_busy()
+        ):
             QMessageBox.information(self, "Update ready", self.status)
             return
         if (
@@ -421,6 +461,13 @@ class SettingsWindow(ControlCenter, QWidget):
             )
             == QMessageBox.Yes
         ):
+            if self.desktop.session_busy() or self.desktop.job:
+                return QMessageBox.information(
+                    self,
+                    "Update ready",
+                    "Finish pending work before restarting the desktop.",
+                )
+            self.desktop.end_helpers()
             os.execv("/usr/local/bin/oryon", ["oryon", "gui"])
 
     def release_card(self, card, toggle):
@@ -430,7 +477,7 @@ class SettingsWindow(ControlCenter, QWidget):
             actions.append(
                 btn(
                     "Update now",
-                    lambda: self.work(lambda: updates.install(release), self.updated),
+                    lambda: self.upgrade(release),
                     "primary",
                 )
             )
@@ -450,6 +497,16 @@ class SettingsWindow(ControlCenter, QWidget):
         box = card(
             "ORYON desktop and Server Manager   " + VERSION, self.status, *actions
         )
+        from . import recovery
+
+        if self.upgrading:
+            from PySide6.QtWidgets import QProgressBar
+
+            stage = QProgressBar()
+            stage.setRange(0, 0)
+            stage.setAccessibleName(self.status)
+            box.addWidget(stage)
+        box.addWidget(btn("Review desktop diagnostics…", lambda: recovery.show(self)))
         active = updates.ROOT / "active"
         if active.is_file():
             selected = active.read_text().strip()

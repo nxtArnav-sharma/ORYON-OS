@@ -1,6 +1,6 @@
 # ORYON OS
 
-A lightweight, local-first Minecraft server manager and experimental Debian 13 desktop for x86-64 laptops. **[P5 desktop preview 0.6.0](P5.md)** is a signed update for existing P3 and P4 installations. Press **Ctrl+U** and select **Check GitHub releases** to upgrade in place.
+A lightweight, local-first Minecraft server manager and experimental Debian 13 desktop for x86-64 laptops. **[P6 desktop preview 0.7.4](P6.md)** is a signed update for existing P3, P4 and P5 installations. Press **Ctrl+U** and select **Check GitHub releases** to upgrade in place.
 
 See the [Ubuntu Desktop comparison and persistent VM notes](DESKTOP.md). Use Ctrl+, for System Settings, Ctrl+U for Debian and ORYON updates, and Ctrl+B for the browser. Content provider keys belong in Server Manager → Preferences.
 

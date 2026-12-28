@@ -15,9 +15,8 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    QUrl,
 )
-from PySide6.QtGui import QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -41,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from . import VERSION, events, host, lockscreen, panels, system, updates
 from . import core as c
-from .visual import DockIcon, Logo, frame, icon, pix, shadow
+from .visual import DockIcon, Logo, frame, icon, shadow
 
 
 def button(text, fn, style="toplink", symbol=None):
@@ -175,6 +174,11 @@ class Shell(QWidget):
         self.indicator = button("", lambda: self.navigate("Updates"))
         self.indicator.hide()
         bar.addWidget(self.indicator)
+        if os.getenv("ORYON_SHELL"):
+            from . import hosting_ui
+
+            self.server_indicator = hosting_ui.indicator(self)
+            bar.addWidget(self.server_indicator)
         for text, sym, fn in (
             ("Search   Ctrl+Space", "search", self.launcher),
             ("Control Center   Ctrl+Shift+C", "sliders-horizontal", self.quick),
@@ -268,6 +272,10 @@ class Shell(QWidget):
         from .windows import Tracker
 
         self.windows = Tracker(self)
+        from . import spaces, gestures
+
+        self.dock_behavior = spaces.Dock(self)
+        self.gestures = gestures.Gestures(self)
         self.motion = QPropertyAnimation(self.window, b"geometry", self)
         self.motion.setDuration(175)
         self.motion.setEasingCurve(QEasingCurve.OutCubic)
@@ -331,6 +339,8 @@ class Shell(QWidget):
             self.height() - self.dock.height() - 10,
         )
         self.dock.setVisible(bool(shown) and (not self.full or self.window.isHidden()))
+        if hasattr(self, "dock_behavior"):
+            self.dock_behavior.refresh()
         self.update()
 
     def customize_dock(self, parent=None):
@@ -342,7 +352,9 @@ class Shell(QWidget):
         show_controls(self, self.controls_button)
 
     def overview(self):
-        panels.overview(self)
+        from . import spaces
+
+        spaces.overview(self)
 
     def notifications(self):
         panels.notifications(self)
@@ -418,6 +430,10 @@ class Shell(QWidget):
         return super().eventFilter(w, e)
 
     def clocktick(self):
+        if hasattr(self, "settings"):
+            from . import laptop
+
+            laptop.update_mode(self)
         if os.getenv("ORYON_SHELL"):
             try:
                 disk = shutil.disk_usage(Path.home())
@@ -435,6 +451,19 @@ class Shell(QWidget):
             except OSError:
                 pass
         unread = events.unread()
+        if unread and updates.flag("visual-alerts"):
+            try:
+                stamp = events.history().stat().st_mtime_ns
+                if stamp != getattr(self, "_alert_stamp", 0):
+                    self._alert_stamp = stamp
+                    self.clock.setStyleSheet(
+                        "background:#1a3962;border:2px solid #9fedff;border-radius:7px;"
+                    )
+                    QTimer.singleShot(
+                        3500, self.clock, lambda: self.clock.setStyleSheet("")
+                    )
+            except OSError:
+                pass
         self.clock.setAccessibleName(
             "Notifications, new activity" if unread else "Notifications"
         )
@@ -477,6 +506,7 @@ class Shell(QWidget):
     def wallpaper(self, reset=False):
         target = updates.SETTINGS / "wallpaper"
         if reset:
+            (updates.SETTINGS / "scene").unlink(missing_ok=True)
             target.unlink(missing_ok=True)
         else:
             name = QFileDialog.getOpenFileName(
@@ -496,7 +526,9 @@ class Shell(QWidget):
             self.wall_size = self.size()
             file = updates.SETTINGS / "wallpaper"
             custom = QPixmap(file.read_text()) if file.is_file() else QPixmap()
-            self.wall = (pix("lake.png") if custom.isNull() else custom).scaled(
+            from . import laptop
+
+            self.wall = (laptop.wallpaper() if custom.isNull() else custom).scaled(
                 self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
             )
         p.drawPixmap(
@@ -515,6 +547,8 @@ class Shell(QWidget):
         self.app_title.setVisible(w >= 960)
         self.top.setGeometry(0, 0, w, 32)
         self.dock.move((w - self.dock.width()) // 2, h - self.dock.height() - 10)
+        if hasattr(self, "dock_behavior"):
+            self.dock_behavior.refresh()
         self.side.setFixedWidth(206 if w >= 1150 else 176)
         mx = 0 if self.full else max(8, min((w - 1000) // 2, w // 11), (w - 1260) // 2)
         my = 0 if self.full else max(8, min(35, (h - 700) // 4), (h - 950) // 2)
@@ -526,7 +560,11 @@ class Shell(QWidget):
             and any(not t.isHidden() for t in self.tiles.values())
         )
         self.motion.stop()
-        if animate and not updates.flag("reduced-motion"):
+        if (
+            animate
+            and not updates.flag("reduced-motion")
+            and not updates.flag("power-saver")
+        ):
             self.motion.setStartValue(self.window.geometry())
             self.motion.setEndValue(target)
             self.motion.start()
@@ -554,6 +592,7 @@ class Shell(QWidget):
         self.app_title.setText("Desktop")
 
     def restore_app(self):
+        entering = self.window.isHidden()
         self.window.show()
         self.app_title.setText("Server Manager")
         self.dock.setVisible(
@@ -563,6 +602,11 @@ class Shell(QWidget):
             self.timer.start()
         self.tiles["block"].setProperty("active", True)
         self.tiles["block"].update()
+
+        if entering and not self.full:
+            target = self.window.geometry()
+            self.window.setGeometry(target.adjusted(12, 30, -12, 6))
+            self.position(True)
 
     def zoom(self):
         self.restore_app()
@@ -580,7 +624,12 @@ class Shell(QWidget):
         choices = {
             "File": [
                 ("New server", self.new),
-                ("Server files", self.files),
+                (
+                    "Server files",
+                    lambda: self.files(
+                        c.path(self.current) / "game" if self.current else c.SERVERS
+                    ),
+                ),
                 ("Backups", lambda: self.navigate("Backups")),
             ],
             "View": [
@@ -633,12 +682,9 @@ class Shell(QWidget):
         subprocess.Popen(cmd, start_new_session=True)
 
     def files(self, folder=None):
-        p = folder or (c.path(self.current) / "game" if self.current else c.HOME)
-        p.mkdir(parents=True, exist_ok=True)
-        if shutil.which("pcmanfm-qt"):
-            self.spawn("pcmanfm-qt", str(p))
-        else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+        from .files import open_files
+
+        return open_files(self, folder)
 
     def browser(self, url=None):
         try:
@@ -846,8 +892,29 @@ class Shell(QWidget):
         if chosen:
             chosen[0]()
 
+    def session_busy(self):
+        return bool(
+            getattr(getattr(self, "files_window", None), "busy", False)
+            or getattr(self, "_locker", None)
+            or getattr(self, "hosting_session", None)
+        )
+
+    def end_helpers(self):
+        for key in ("_swayidle", "_sunset"):
+            child = getattr(self, key, None)
+            if child:
+                setattr(self, key, None)
+                child.blockSignals(True)
+                child.terminate()
+                child.waitForFinished(1200)
+
     def hosting_mode(self):
-        if not os.getenv("ORYON_SHELL") or self.job or self.admin_task:
+        if (
+            not os.getenv("ORYON_SHELL")
+            or self.job
+            or self.admin_task
+            or self.session_busy()
+        ):
             return QMessageBox.information(
                 self,
                 "Hosting mode",
@@ -861,7 +928,20 @@ class Shell(QWidget):
             )
             == QMessageBox.Yes
         ):
-            host.enter()
+            self.end_helpers()
+            try:
+                host.enter()
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as exc:
+                from . import laptop
+
+                lockscreen.start(self)
+                laptop.start(self)
+                QMessageBox.warning(self, "Hosting mode", str(exc))
 
     def control(self, anchor=None):
         menu = QMenu(self)
@@ -910,4 +990,4 @@ class Shell(QWidget):
         from .power_ui import ask
 
         parent = self.settings if self.settings.isVisible() else self
-        ask(parent, action, lambda: self.job or self.admin_task)
+        ask(parent, action, lambda: self.job or self.admin_task or self.session_busy())

@@ -317,7 +317,11 @@ class DockIcon(QPushButton):
 
     def slide(self, x):
         self.anim.stop()
-        if updates.flag("reduced-motion") or updates.flag("no-magnify"):
+        if (
+            updates.flag("reduced-motion")
+            or updates.flag("power-saver")
+            or updates.flag("no-magnify")
+        ):
             self.move_icon(0)
             return
         self.anim.setStartValue(float(self.shift))

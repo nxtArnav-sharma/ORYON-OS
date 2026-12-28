@@ -190,6 +190,8 @@ class ControlCenter:
 
         if self.admin_task:
             note(self.admin_action + " in progress. Follow the prompts in Terminal.")
+        from . import laptop
+
         if key == "System":
             mem = memory()
             distro = (
@@ -263,32 +265,7 @@ class ControlCenter:
                 if os.getenv("ORYON_SHELL"):
                     from . import lockscreen
 
-                    if lockscreen.available():
-                        card(
-                            "Screen lock",
-                            "Ctrl+Alt+L locks the desktop. Servers keep running.",
-                            btn(
-                                "Lock now",
-                                lambda: lockscreen.lock(self.desktop or self),
-                            ),
-                        )
-                    elif not shutil.which("swaylock"):
-                        card(
-                            "Screen lock",
-                            "Install the optional Debian screen locker to use your login password.",
-                            btn(
-                                "Install swaylock…",
-                                lambda: self.admin(
-                                    "Install screen locker",
-                                    [
-                                        "/usr/bin/apt-get",
-                                        "install",
-                                        "--no-install-recommends",
-                                        "swaylock",
-                                    ],
-                                ),
-                            ),
-                        )
+                    lockscreen.settings(self, card, btn)
         elif key == "Network":
             devices, ips, wifi = system.network()
             card(
@@ -398,6 +375,7 @@ class ControlCenter:
                         ),
                     )
                 )
+            laptop.connections(self, card)
             if Path("/proc/net/dev").is_file():
                 for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
                     dev, _, content = line.partition(":")
@@ -504,7 +482,9 @@ class ControlCenter:
                     "Screen reader",
                     "Orca is unavailable in this session. The Start Orca button appears when Orca is installed.",
                 )
+            laptop.access(self, card)
         elif key == "Display":
+            laptop.display(self, card)
             for screen in QApplication.screens():
                 size = screen.size()
                 card(
@@ -570,6 +550,7 @@ class ControlCenter:
                     )
                 )
         elif key == "Power":
+            laptop.power(self, card)
             batteries = list(Path("/sys/class/power_supply").glob("BAT*/capacity"))
             card(
                 "Power supply",
@@ -585,6 +566,28 @@ class ControlCenter:
                 safe.setChecked(updates.flag("critical-stop"))
                 safe.toggled.connect(lambda on: self.work(lambda: host.guard(on)))
                 layout.addWidget(safe)
+                if safe.isChecked() and not system.live():
+                    shutdown = Toggle("Request shutdown at 4% after servers stop")
+                    shutdown.setChecked(updates.flag("battery-shutdown"))
+
+                    def confirm(on):
+                        if (
+                            on
+                            and QMessageBox.question(
+                                self,
+                                "Battery protection",
+                                "Request shutdown at 4% while discharging? Unsaved work can be lost. This requires permission and never forces shutdown.",
+                                QMessageBox.Yes | QMessageBox.Cancel,
+                                QMessageBox.Cancel,
+                            )
+                            != QMessageBox.Yes
+                        ):
+                            shutdown.setChecked(False)
+                            return
+                        updates.flag("battery-shutdown", on)
+
+                    shutdown.toggled.connect(confirm)
+                    layout.addWidget(shutdown)
 
             inhibit = Toggle("Prevent automatic sleep during this session")
             inhibit.setChecked(self.inhibitor is not None)
@@ -593,6 +596,9 @@ class ControlCenter:
             note(
                 "Requests a system sleep inhibitor while ORYON runs. Closing a laptop lid may still trigger suspend."
             )
+            from . import hosting_ui
+
+            hosting_ui.power_controls(self, layout)
             if self.desktop and os.getenv("ORYON_SHELL"):
                 layout.addWidget(
                     btn("Enter Hosting Mode", self.desktop.hosting_mode, "primary")
@@ -613,6 +619,7 @@ class ControlCenter:
                     buttons.append(button)
                 layout.addLayout(row(*buttons))
         elif key == "Storage":
+            laptop.storage(self, card)
             for path, title in [("/", "System"), (str(Path.home()), "Home")]:
                 disk = shutil.disk_usage(path)
                 box = card(
