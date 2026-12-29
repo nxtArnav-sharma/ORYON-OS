@@ -221,13 +221,14 @@ def boot_menu(uid):
     return text
 
 
+def valid_password(password):
+    return 1 <= len(password.encode("utf-8")) <= 128 and password.isprintable()
+
+
 def deploy(key, password):
     require(
-        len(password) >= 12
-        and len(password) <= 128
-        and password.isascii()
-        and password.isprintable(),
-        "Use 12 to 128 printable ASCII characters.",
+        valid_password(password),
+        "Use 1 to 128 bytes of printable text.",
     )
     print("Checking live image and partition identities", flush=True)
     require(

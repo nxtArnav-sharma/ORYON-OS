@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from . import appearance, core, updates
 from . import files_ops as ops
-from .visual import icon, pix
+from .visual import app_icon, icon, pix
 
 
 def open_files(desktop, path=None):
@@ -83,10 +83,11 @@ class FolderModel(QFileSystemModel):
     def __init__(self, parent):
         super().__init__(parent)
         self.glyphs = {
-            "folder": QIcon(pix("folder", parent.accent, 48)),
+            "folder": app_icon("folder"),
             "archive": QIcon(
                 pix("archive", "#955213" if parent.theme.light else "#ffbd78", 48)
             ),
+            "picture": app_icon("pictures"),
             "file": QIcon(
                 pix("file-text", "#525e7c" if parent.theme.light else "#c4ccdf", 48)
             ),
@@ -98,6 +99,12 @@ class FolderModel(QFileSystemModel):
                 return self.glyphs["folder"]
             if self.fileName(index).lower().endswith(ops.ARCHIVES):
                 return self.glyphs["archive"]
+            if (
+                self.fileName(index)
+                .lower()
+                .endswith((".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".bmp"))
+            ):
+                return self.glyphs["picture"]
             return self.glyphs["file"]
         return super().data(index, role)
 
@@ -110,14 +117,14 @@ class Files(QWidget):
         self.desktop = desktop
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("ORYON Files")
-        self.setWindowIcon(icon("folder", "#65bcff"))
+        self.setWindowIcon(app_icon("folder"))
         size = desktop.screen().availableGeometry().size()
         self.resize(min(size.width() - 40, 960), min(size.height() - 80, 620))
         self.theme = theme = appearance.Theme()
         self.ink = "#181c2a" if theme.light else "#f3f6ff"
         self.accent = theme.accent if theme.light else theme.bright
         rail = (
-            ("#e4e9f1" if theme.light else "#222632")
+            ("#ededf5" if theme.light else "#191a22")
             if not theme.contrast
             else theme.background
         )
@@ -126,7 +133,9 @@ class Files(QWidget):
           QWidget#files,QDialog,QMenu,QMessageBox,QListWidget {{background:{theme.background};color:{self.ink};}}
           QWidget#places,QHeaderView::section {{background:{rail};color:{self.ink};}}
           QScrollArea {{border:0;}}
-          QLabel#heading {{font-size:24px;font-weight:700;padding:5px;}}
+          QLabel#heading {{font-size:23px;font-weight:650;letter-spacing:-0.5px;padding:5px;}}
+          QLabel#group {{color:{self.ink};font-weight:600;padding-left:6px;}}
+          QLabel#fileStatus {{color:{self.ink if theme.contrast else "#52586c" if theme.light else "#bbc1d1"};padding:7px 4px 0;border-top:1px solid {theme.border};}}
           QLabel,QTabBar,QPushButton,QLineEdit,QPlainTextEdit,QAbstractItemView {{color:{self.ink};}}
           QPushButton,QTabBar::tab,QMenu::item,QHeaderView::section {{border:1px solid transparent;background:transparent;padding:6px;border-radius:6px;}}
           QPushButton#place {{text-align:left;padding:7px;}}
@@ -135,6 +144,7 @@ class Files(QWidget):
           QTreeView::item,QListView::item {{padding:4px;border-radius:5px;}}
           QPushButton:hover,QTabBar::tab:hover,QListView::item:hover,QTreeView::item:hover {{background:{rail};border:1px solid {theme.border};}}
           QPushButton:checked,QTabBar::tab:selected,QMenu::item:selected,QAbstractItemView::item:selected {{background:{theme.accent};color:white;}}
+          QPushButton#place[current=true] {{background:{theme.accent};color:white;}}
           QPushButton:focus,QAbstractItemView:focus,QLineEdit:focus,QTabBar:focus {{border:2px solid {self.accent};}}
         """)
         self.pool = QThreadPool(self)
@@ -159,10 +169,12 @@ class Files(QWidget):
             )
         )
         self.location = QLineEdit()
+        self.location.addAction(icon("folder", self.accent), QLineEdit.LeadingPosition)
         self.location.setAccessibleName("Location")
         self.location.returnPressed.connect(lambda: self.go(self.location.text()))
         tools.addWidget(self.location, 2)
         self.query = QLineEdit()
+        self.query.addAction(icon("search", self.accent), QLineEdit.LeadingPosition)
         self.query.setClearButtonEnabled(True)
         self.query.setPlaceholderText("Filter")
         self.query.setAccessibleName("Filter this folder")
@@ -236,10 +248,12 @@ class Files(QWidget):
         self.details.setColumnWidth(0, 300)
         self.details.setColumnHidden(2, True)
         self.status = text("")
+        self.status.setObjectName("fileStatus")
         self.status.setWordWrap(True)
         body.addWidget(self.status)
         for key, fn in (
             ("Ctrl+T", self.new_tab),
+            ("Ctrl+I", self.info),
             ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
             ("Ctrl+L", self.edit_location),
             ("Ctrl+F", self.query.setFocus),
@@ -335,39 +349,50 @@ class Files(QWidget):
         def section(name):
             box.addSpacing(12)
             label = text(name)
-            label.setStyleSheet("font-weight:600;padding-left:6px")
+            label.setObjectName("group")
             box.addWidget(label)
 
-        def place(symbol, title, fn):
+        self.places = []
+
+        def place(symbol, title, fn, path=None):
             b = self.button(symbol, title, fn, title)
             b.setObjectName("place")
             b.setMinimumWidth(0)
+            if path is not None:
+                self.places.append((b, symbol, Path(path)))
             box.addWidget(b)
 
         section("Favorites")
         home = Path.home()
-        place("house", "Home", lambda: self.go(home))
+        place("house", "Home", lambda: self.go(home), home)
         for p in (home / "Documents", home / "Downloads", home / "Pictures"):
             if p.is_dir():
-                place("folder", p.name, lambda p=p: self.go(p))
+                place("folder", p.name, lambda p=p: self.go(p), p)
         for p in favorites():
-            place("folder", p.name or str(p), lambda p=p: self.go(p))
+            place("folder", p.name or str(p), lambda p=p: self.go(p), p)
         section("ORYON")
 
         def local(path):
             path.mkdir(exist_ok=True, parents=True)
             self.go(path)
 
-        place("server", "Servers", lambda: local(core.SERVERS))
-        place("archive", "Backups", lambda: local(core.BACKUPS))
+        place("server", "Servers", lambda: local(core.SERVERS), core.SERVERS)
+        place("archive", "Backups", lambda: local(core.BACKUPS), core.BACKUPS)
         place("trash-2", "Trash", self.show_trash)
         section("Locations")
-        place("hard-drive", "Computer", lambda: self.go(Path.home().anchor))
+        place(
+            "hard-drive", "Computer", lambda: self.go(Path.home().anchor), home.anchor
+        )
         place("refresh-cw", "Scan USB", self.refresh)
         offered = set()
         for volume in self.volumes:
             if volume.mount:
-                place("folder", volume.label, lambda v=volume: self.go(v.mount))
+                place(
+                    "folder",
+                    volume.label,
+                    lambda v=volume: self.go(v.mount),
+                    volume.mount,
+                )
             name = ("Unmount " if volume.mount else "Mount ") + volume.label
             place("hard-drive", name, lambda v=volume: self.mount(v))
             if (
@@ -383,6 +408,17 @@ class Files(QWidget):
                 )
         box.addStretch()
         self.rail.setWidget(panel)
+        self.highlight_location()
+
+    def highlight_location(self):
+        for button, symbol, path in getattr(self, "places", ()):
+            selected = path == self.path
+            if selected != button.property("current"):
+                button.setProperty("current", selected)
+                button.setAccessibleDescription("Current folder" if selected else "")
+                button.setIcon(icon(symbol, "#ffffff" if selected else self.accent))
+                button.style().unpolish(button)
+                button.style().polish(button)
 
     def favorite(self):
         rows = favorites()
@@ -457,6 +493,7 @@ class Files(QWidget):
             self.warn(str(exc))
             return
         self.path = path
+        self.highlight_location()
         self.location.setText(str(path))
         self.query.clear()
         idx = self.tabs.currentIndex()
@@ -491,8 +528,11 @@ class Files(QWidget):
 
     def display(self, mode):
         self.views.setCurrentIndex(mode)
-        self.grid_button.setChecked(mode == 0)
-        self.list_button.setChecked(mode == 1)
+        for j, (button, symbol) in enumerate(
+            ((self.grid_button, "layout-dashboard"), (self.list_button, "list"))
+        ):
+            button.setChecked(mode == j)
+            button.setIcon(icon(symbol, "#ffffff" if mode == j else self.accent))
         self.views.currentWidget().setFocus()
         if updates.flag("files-list") != bool(mode):
             updates.flag("files-list", bool(mode))
@@ -513,6 +553,7 @@ class Files(QWidget):
         if selected:
             menu.addAction("Open", lambda: self.open(selected))
             menu.addAction("Preview    Space", self.preview)
+            menu.addAction("Get Info    Ctrl+I", self.info)
             if selected.name.lower().endswith(ops.ARCHIVES):
                 menu.addAction(
                     "Extract here",
@@ -540,6 +581,22 @@ class Files(QWidget):
         )
         menu.exec(pos)
         menu.deleteLater()
+
+    def info(self):
+        path = self.selected() or self.path
+
+        def show(result):
+            count, size, skipped = result
+            box = QMessageBox(self)
+            box.setWindowTitle("Get Info")
+            box.setTextFormat(Qt.PlainText)
+            box.setText(f"{path.name or path}\n{size:,} bytes   ·   {count:,} file(s)")
+            box.setInformativeText(
+                f"{path}\n{skipped:,} skipped (links, special files or other filesystems)"
+            )
+            box.exec()
+
+        self.run("Measuring", lambda: ops.inventory(path), show)
 
     def mkdir(self):
         name, ok = QInputDialog.getText(self, "New folder", "Name")

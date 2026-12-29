@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import events, updates
-from .visual import icon, frame
+from . import appearance, events, updates
+from .visual import app_icon, frame, icon
 
 
 def panel(owner, title, subtitle):
@@ -24,17 +24,10 @@ def panel(owner, title, subtitle):
     dialog.setWindowTitle(title)
     dialog.setObjectName("panelSheet")
     dialog.setAttribute(Qt.WA_TranslucentBackground)
-    dialog.setStyleSheet("""
-    QDialog#panelSheet { background:transparent; }
-    QFrame#panelBody { background:#1b1f2b; border:1px solid #51596f; border-radius:19px; }
-    QFrame#panelBody QLabel, QFrame#panelBody QCheckBox {color:#f5f6fc;}
-    QFrame#panelBody QLabel#hint {color:#c8cfe0;}
-    QListWidget { background:#191d29; border:0; padding:0; outline:0; }
-    QListWidget::item { background:#282e3e; margin:2px 0; border-radius:9px; padding:7px 14px; }
-    QListWidget::item:selected { background:#364f89; color:#fff; }
-    QListWidget::item:hover { background:#394463; }
-    QListWidget:focus::item:selected, QPushButton:focus, QCheckBox:focus { border:2px solid #8ae8ff; }
-    """)
+    theme = appearance.Theme()
+    dialog.setStyleSheet(
+        "QDialog#panelSheet { background:transparent; }" + theme.sheet()
+    )
     outer = QVBoxLayout(dialog)
     outer.setContentsMargins(0, 0, 0, 0)
     body, layout = frame("panelBody", vertical=True)
@@ -57,6 +50,7 @@ def panel(owner, title, subtitle):
     label.setObjectName("hint")
     layout.addWidget(label)
     rows = QListWidget()
+    rows.setProperty("symbolColor", theme.accent if theme.light else theme.bright)
     rows.setAccessibleName(title)
     rows.setIconSize(QSize(25, 25))
     rows.setSpacing(2)
@@ -67,7 +61,10 @@ def panel(owner, title, subtitle):
 
 
 def item(rows, symbol, title, detail, action):
-    row = QListWidgetItem(icon(symbol, "#9cdcff"), f"{title}\n{detail}")
+    row = QListWidgetItem(
+        icon(symbol, rows.property("symbolColor") or "#b1b1ff"), f"{title}\n{detail}"
+    )
+    row.setData(Qt.AccessibleTextRole, title + ". " + detail)
     row.setData(Qt.UserRole, action)
     row.setToolTip(title + " · " + detail)
     row.setSizeHint(QSize(0, max(62, rows.fontMetrics().height() * 2 + 26)))
@@ -152,7 +149,7 @@ def dock_settings(owner, parent=None):
     )
     rows.setSelectionMode(QListWidget.SingleSelection)
     for key, title, *_ in owner.apps:
-        row = QListWidgetItem(icon("server" if key == "block" else key), title)
+        row = QListWidgetItem(app_icon(key), title)
         row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
         row.setCheckState(
             Qt.Unchecked if updates.flag("unpinned-" + key) else Qt.Checked

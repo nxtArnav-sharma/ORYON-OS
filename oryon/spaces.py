@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QIcon, QShortcut
 from . import panels, updates
-from .visual import icon
+from .visual import app_icon
 from .gestures import workspace
 
 
@@ -92,7 +92,7 @@ def overview(d):
     dialog, layout, rows = panels.panel(
         d,
         "Mission Control",
-        "Super + Ctrl + arrows switches desktops. Add Shift to move a window.",
+        "Switch with Super + Ctrl + arrows. Add Shift to move the active window.",
     )
     rows.setAccessibleName("Open windows")
     bar = QHBoxLayout()
@@ -107,27 +107,31 @@ def overview(d):
         )
         bar.addWidget(b)
     layout.insertLayout(2, bar)
-    width = min(d.width() - 32, 820)
+    width = min(d.width() - 32, 864)
     dialog.resize(width, min(d.height() - 35, 532))
     rows.setViewMode(QListView.IconMode)
     rows.setMovement(QListView.Static)
     rows.setResizeMode(QListView.Adjust)
     rows.setWrapping(True)
-    rows.setIconSize(QSize(192, 104))
-    rows.setGridSize(QSize(228, 158))
+    cols = 3 if width >= 790 else 2
+    card = (width - 72) // cols
+    tile_width = card - 36
+    tile_height = min(116, int(tile_width * 0.56))
+    rows.setIconSize(QSize(tile_width, tile_height))
+    rows.setGridSize(QSize(card, tile_height + 54))
     rows.setSpacing(4)
     rows.setStyleSheet("QListWidget::item {padding:6px; margin:3px;}")
 
     def add(title, symbol, key, win=None):
-        art = icon(symbol)
+        art = app_icon(symbol)
         if win and win.isVisible() and not win.isMinimized():
             picture = win.grab().scaled(
-                192, 104, Qt.KeepAspectRatio, Qt.SmoothTransformation
+                tile_width, tile_height, Qt.KeepAspectRatio, Qt.SmoothTransformation
             )
             if not picture.isNull():
                 art = QIcon(picture)
         row = QListWidgetItem(
-            art, rows.fontMetrics().elidedText(title, Qt.ElideRight, 199)
+            art, rows.fontMetrics().elidedText(title, Qt.ElideRight, tile_width)
         )
         row.setData(Qt.UserRole, key)
         row.setData(Qt.AccessibleTextRole, title)
@@ -135,8 +139,12 @@ def overview(d):
         rows.addItem(row)
 
     add("Server Manager", "server", ["manager", 0], d.window)
-    if d.settings.isVisible():
-        add("System Settings", "settings", ["settings", 0], d.settings)
+    settings = getattr(d, "_settings", None)
+    if settings and settings.isVisible():
+        add("System Settings", "settings", ["settings", 0], settings)
+    monitor = getattr(d, "monitor_window", None)
+    if monitor and monitor.isVisible():
+        add("Monitor", "activity", ["monitor", 0], monitor)
     f = getattr(d, "files_window", None)
     if f and f.isVisible():
         add("Files", "folder", ["files", 0], f)
@@ -154,7 +162,9 @@ def overview(d):
             elif key == "external":
                 d.windows.activate(handle)
             elif key == "settings":
-                d.open_settings(d.settings.view or "System")
+                d.open_settings(settings.view or "System")
+            elif key == "monitor":
+                d.open_monitor()
             else:
                 d.files()
     finally:

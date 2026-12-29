@@ -39,16 +39,16 @@ TEXT = "#f4f6ff"
 MUTED = "#b1b9ce"
 STYLE = """
 QWidget {color:#f5f6fc; font:14px 'Inter','Segoe UI','DejaVu Sans'; background:transparent;}
-QWidget#glassfree,QDialog,QMessageBox,QMenu,QAbstractItemView,QComboBox QAbstractItemView {background:#20232e;}
-QFrame#window {background:#191c25;border:1px solid #60677b;border-radius:15px;}
-QFrame#bar {background:#272a36;border-top-left-radius:14px;border-top-right-radius:14px;border-bottom:1px solid #383d4c;}
-QFrame#dock {background:#212532;border:1px solid #696e85;border-radius:20px;}
-QFrame#top {background:#121522;border-bottom:1px solid #2e3244;}
-QFrame#sidebar {background:#20232e;border-right:1px solid #383c4b;border-bottom-left-radius:14px;}
-QFrame#divider {background:#4a4e5e;}
-QFrame#card {background:#222631;border:1px solid #3b4151;border-radius:12px;}
-QFrame#panel {background:#292d3a;border:1px solid #494f62;border-radius:12px;}
-QLabel#heading {font-size:27px;font-weight:700;}
+QWidget#glassfree,QDialog,QMessageBox,QMenu,QAbstractItemView,QComboBox QAbstractItemView {background:#20212a;}
+QFrame#window {background:#20212a;border:1px solid #515261;border-radius:15px;}
+QFrame#bar {background:#252631;border-top-left-radius:14px;border-top-right-radius:14px;border-bottom:1px solid #373846;}
+QFrame#dock {background:#191b28;border:1px solid #474854;border-radius:22px;}
+QFrame#top {background:#111525;border-bottom:1px solid #242738;}
+QFrame#sidebar {background:#191a22;border-right:1px solid #343540;border-bottom-left-radius:14px;}
+QFrame#divider {background:#444552;}
+QFrame#card {background:#2b2c36;border:1px solid #3c3d49;border-radius:13px;}
+QFrame#panel {background:#31323f;border:1px solid #444552;border-radius:12px;}
+QLabel#heading {font-size:26px;font-weight:670;letter-spacing:-0.5px;}
 QLabel#section {font-size:19px;font-weight:600;}
 QLabel#brand {font-size:21px;font-weight:750;letter-spacing:1px;}
 QLabel#caption {font-size:14px;font-weight:600;}
@@ -60,33 +60,34 @@ QLabel#ok {color:#60efaf;font-weight:600;}
 QLabel#error {color:#ff8e96;}
 QPushButton,QComboBox,QLineEdit,QSpinBox,QListWidget,QPlainTextEdit {
 background:#1a1d26;border:1px solid #474d5e;border-radius:8px;padding:8px 11px;selection-background-color:#46549b;}
-QPushButton,QComboBox {font-weight:500;background:#343847;border-color:#4b5060;}
+QPushButton,QComboBox {font-weight:530;background:#393b47;border-color:#484a58;}
 QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QPlainTextEdit:focus {border:1px solid #72d6f1;}
 QPushButton:hover {background:#42485c;}
 QPushButton:pressed {background:#445177;}
-QPushButton#primary {background:#74f2fb;color:#07151e;border:1px solid #7cf8ff;font-weight:650;padding:8px 16px;}
-QPushButton#primary:hover {background:#acfaff;}
-QPushButton#primary:pressed {background:#39bfd0;}
+QPushButton#primary {background:#5751cd;color:white;border:1px solid #5751cd;font-weight:610;padding:8px 16px;}
+QPushButton#primary:hover {background:#5048bc;}
+QPushButton#primary:pressed {background:#443aa7;}
 QPushButton#nav,QPushButton#toplink {text-align:left;padding:8px 10px;background:transparent;border:0;}
 QPushButton#toplink {padding:3px 6px;font-size:13px;}
-QPushButton#nav:hover,QPushButton#toplink:hover {background:#2b3449;}
+QPushButton#nav:hover,QPushButton#toplink:hover {background:#343647;}
 QPushButton#nav:checked,QPushButton:checked {background:#495dc1;color:#ffffff;}
 QPushButton:focus {border:1px solid #8eacff;}
 QPushButton:disabled {color:#8891ac;}
 QPushButton#primary:disabled {background:#263445;color:#78869c;border-color:#37465c;}
 QPlainTextEdit {font:13px 'DejaVu Sans Mono','Consolas';background:#0e121b;color:#cae6ef;}
-QMenu {padding:5px;border:1px solid #505469;}
-QMenu::item {padding:6px 21px 6px 9px;border-radius:6px;}
+QMenu {padding:6px;border:1px solid #464858;}
+QMenu::item {padding:7px 22px 7px 12px;border-radius:7px;}
 QMenu::item:selected {background:#465fc1;color:white;}
 QMenu::separator {height:1px;background:#464a58;margin:5px 9px;}
-QListWidget::item {padding:8px 14px;}
+QListWidget::item {padding:8px 14px;border-radius:6px;}
 QSlider::groove:horizontal {height:6px;border-radius:3px;background:#434958;}
 QSlider::sub-page:horizontal {background:#9caeff;border-radius:3px;}
 QSlider::handle:horizontal {width:16px;background:white;border-radius:8px;margin:-5px 0;}
 QListWidget::item:selected {background:#44549b;}
 QScrollArea,QScrollArea>QWidget>QWidget {border:0;background:transparent;}
-QScrollBar:vertical {width:7px; background:transparent;}
-QScrollBar::handle:vertical {background:#485269;border-radius:3px;min-height:24px;}
+QScrollBar:vertical {width:10px; background:transparent;}
+QScrollBar::handle:vertical {background:#686d84;border-radius:4px;min-height:28px;margin:0 1px;}
+QScrollBar::handle:vertical:hover {background:#979ab4;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
 QToolTip {background:#242c3e;color:white;border:1px solid #535f76;padding:5px;}
 QProgressBar {border:0;background:#2e3644;border-radius:3px;height:6px;}
@@ -123,7 +124,36 @@ def pix(name, color=TEXT, size=24):
 
 
 def icon(name, color=TEXT):
+    if name in ("launcher", "pictures", "block"):
+        return app_icon(name)
     return QIcon(pix(name, color))
+
+
+TILES = frozenset(
+    (
+        "folder",
+        "compass",
+        "terminal",
+        "block",
+        "activity",
+        "settings",
+        "circle-arrow-up",
+        "trash-2",
+        "launcher",
+        "archive",
+        "pictures",
+        "lock",
+    )
+)
+
+
+def app_icon(art):
+    """Use the same alpha tiles in the Dock, app switcher and window chrome."""
+    if art == "server":
+        art = "block"
+    if art in TILES:
+        return QIcon(pix(f"tile-{art}.png"))
+    return icon(art)
 
 
 def frame(name="card", vertical=False, pad=14, gap=10):
@@ -212,65 +242,7 @@ class Landscape(QWidget):
 
 def _tile(p, art):
     """Paint a 48-point app mark over the dock tile."""
-    if art == "block":
-        # Isometric grass block. Keep the facets sharp at small dock sizes.
-        p.setPen(Qt.NoPen)
-        for color, points in (
-            ("#aaf084", [(5, 14), (24, 5), (43, 14), (24, 23)]),
-            ("#b5794d", [(5, 14), (24, 23), (24, 44), (5, 35)]),
-            ("#7f4a35", [(24, 23), (43, 14), (43, 35), (24, 44)]),
-            (
-                "#75c44b",
-                [
-                    (5, 14),
-                    (24, 23),
-                    (24, 30),
-                    (14, 25),
-                    (14, 29),
-                    (9, 26),
-                    (9, 22),
-                    (5, 20),
-                ],
-            ),
-            (
-                "#469439",
-                [
-                    (24, 23),
-                    (43, 14),
-                    (43, 21),
-                    (38, 23),
-                    (38, 27),
-                    (33, 30),
-                    (33, 26),
-                    (24, 30),
-                ],
-            ),
-        ):
-            face = QPainterPath()
-            face.moveTo(*points[0])
-            for point in points[1:]:
-                face.lineTo(*point)
-            p.fillPath(face, QColor(color))
-    elif art == "folder":
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#c5f7ff"))
-        p.drawRoundedRect(QRectF(6, 10, 15, 9), 3, 3)
-        p.drawRoundedRect(QRectF(6, 13, 36, 24), 3, 3)
-        folder = QLinearGradient(0, 16, 0, 38)
-        folder.setColorAt(0, QColor("#88edff"))
-        folder.setColorAt(1, QColor("#4db2ff"))
-        p.setBrush(folder)
-        p.drawRoundedRect(QRectF(6, 16, 36, 22), 3, 3)
-    elif art == "compass":
-        p.translate(24, 24)
-        p.rotate(-32)
-        p.setPen(QPen(QColor("#d7c6ff"), 2.4))
-        p.setBrush(QColor("#ad71ff"))
-        p.drawEllipse(QRectF(-14, -14, 28, 28))
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#faf8ff"), 2.6))
-        p.drawArc(QRectF(-22, -6, 44, 12), -48 * 16, 276 * 16)
-    elif art == "network":
+    if art == "network":
         p.setPen(Qt.NoPen)
         for x, color in [
             (7, "#4bd4d4"),
@@ -286,14 +258,7 @@ def _tile(p, art):
         for i in (0, 2, 5, 9):
             p.drawLine(20 - i, 30 + i, 28 + i, 30 + i)
     else:
-        if art == "activity":
-            p.setPen(QPen(QColor(100, 234, 240, 35), 0.75))
-            for i in range(8, 41, 8):
-                p.drawLine(6, i, 42, i)
-                p.drawLine(i, 6, i, 42)
-        p.drawPixmap(
-            7, 7, 34, 34, pix(art, "#74ffec" if art == "activity" else "#ffffff", 36)
-        )
+        p.drawPixmap(7, 7, 34, 34, pix(art, "#ffffff", 36))
 
 
 class DockIcon(QPushButton):
@@ -343,12 +308,18 @@ class DockIcon(QPushButton):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor("#eef1ff"))
             p.drawEllipse(QRectF(26, 56, 4, 4))
+        s = 46 + 8 * self.shift - 3 * self.isDown()
         if self.hasFocus() and self.window().isActiveWindow():
-            p.setPen(QPen(QColor("#85d8ff"), 2))
-            p.drawRoundedRect(QRectF(2, 2, 52, 52), 15, 15)
-        s = 44 + 10 * self.shift - 3 * self.isDown()
+            s = min(s, 46)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#c0c6ff"), 2))
+            p.drawRoundedRect(QRectF(1, 1, 54, 54), 14, 14)
         p.translate((56 - s) / 2, (56 - s) / 2 - self.shift)
         p.scale(s / 48, s / 48)
+        if self.art in TILES:
+            p.drawPixmap(0, 0, 48, 48, pix(f"tile-{self.art}.png"))
+            p.end()
+            return
         grad = QLinearGradient(0, 0, 4, 48)
         grad.setColorAt(0, QColor(self.start))
         grad.setColorAt(1, QColor(self.finish))

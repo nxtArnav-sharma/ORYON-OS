@@ -84,6 +84,12 @@ class SettingsTests(unittest.TestCase):
             self.assertTrue(
                 (data / "icons/hicolor/128x128/apps" / (name + ".png")).is_file()
             )
+            icon = data / "icons/hicolor/128x128/apps" / (name + ".png")
+            former = icon.read_bytes()
+            identity.register(
+                data, name, "System Settings", "settings", identity.artwork(True)
+            )
+            self.assertNotEqual(icon.read_bytes(), former)
             entry.write_text("custom")
             identity.register(data, name, "ORYON OS", "gui", tile)
             self.assertEqual(entry.read_text(), "custom")

@@ -7,78 +7,141 @@ from threading import Thread
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import QMenu, QMessageBox, QPushButton
 
-from . import core, hosting, lockscreen, system, updates
+from . import core, hosting, lockscreen, system, updates, native
 from .visual import icon
 
 
 class Status(QPushButton):
     refreshed = Signal(object)
+    details = Signal(object)
 
     def __init__(self, desktop):
         super().__init__(desktop)
         self.desktop = desktop
         self.setObjectName("toplink")
         self.setIcon(icon("server"))
-        self.setAccessibleName("Server status")
         self.setCursor(Qt.PointingHandCursor)
-        self.rows = []
-        self.reading = False
+        self.setAccessibleName("Server status")
+        self.states = {}
+        self.proc = None
+        self.ready = self.reading = self.loading = False
+        self.actions = {}
         self.clicked.connect(self.open_menu)
-        self.refreshed.connect(self.update_rows)
+        self.refreshed.connect(self.fallback_result)
+        self.details.connect(self.player_result)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(1000)
-        self.hide()
+        self.timer.start(20000)
+        self.setText("0")
+        QTimer.singleShot(600, self, self.refresh)
+
+    def streaming(self):
+        return self.ready and self.proc is not None
+
+    def stop(self):
+        self.timer.stop()
+        if self.proc is not None:
+            native.stop(self.proc)
+            self.proc = None
+        self.ready = False
 
     def refresh(self):
-        if self.timer.interval() != 20000:
-            self.timer.setInterval(20000)
-        if self.reading:
+        names = core.names()
+        if not names:
+            if self.proc is not None:
+                self.stop()
+                self.timer.start(20000)
+            self.publish({})
             return
-        if not core.names():
-            self.update_rows([])
+        if self.proc is None and not self.reading:
+            self.proc = native.watch(self, self.snapshot)
+        if self.proc is not None and (not self.ready or list(self.states) == names):
             return
-        self.reading = True
+        if not self.reading:
+            self.reading = True
 
-        def worker():
-            try:
-                rows = list(hosting.status())
-            except OSError:
-                rows = []
-            try:
-                self.refreshed.emit(rows)
-            except RuntimeError:
-                pass  # Desktop closed during the local status request.
+            def read():
+                try:
+                    states = core.states(names)
+                except Exception:
+                    states = dict.fromkeys(names, "Unavailable")
+                try:
+                    self.refreshed.emit(states)
+                except RuntimeError:
+                    pass
 
-        Thread(target=worker, daemon=True).start()
+            Thread(target=read, daemon=True).start()
 
-    def update_rows(self, rows):
+    def fallback_result(self, states):
         self.reading = False
-        self.rows = rows
-        running = [n for _, state, n in rows if state == "Running"]
-        count = "?" if None in running else str(sum(running))
-        issue = any(state in ("Failed", "Unavailable") for _, state, _ in rows)
-        self.setVisible(bool(issue or running))
-        text = f"{len(running)} running · {count} players"
+        if not self.streaming() or list(self.states) != list(states):
+            self.publish(states)
+
+    def snapshot(self, states):
+        if states is None:
+            self.proc = None
+            self.ready = False
+            self.publish(dict.fromkeys(core.names(), "Unavailable"))
+            return
+        self.ready = True
+        self.publish({n: states.get(n, "Stopped") for n in core.names()})
+
+    def publish(self, states):
+        change = self.states != states
+        self.states = states
+        count = list(states.values()).count("Running")
+        issue = any(v in ("Failed", "Unavailable") for v in states.values())
+        text = f"{count} of {len(states)} servers running"
         if issue:
             text += " · Check server status"
-        self.setText(("! " if issue else "") + count)
-        self.setToolTip(text + "\n? means player count unavailable")
+        self.setText(("! " if issue else "") + str(count))
+        self.setToolTip(text)
         self.setAccessibleName("Server status · " + text)
+        if change:
+            self.desktop.server_changes(states)
+
+    def player_result(self, rows):
+        self.loading = False
+        for name, state, count in rows:
+            if (
+                name in self.actions
+                and self.states.get(name) == state
+                and count is not None
+            ):
+                self.actions[name].setText(f"{name}    ·    {count} online")
 
     def open_menu(self):
+        self.refresh()
         menu = QMenu(self)
-        for name, state, count in self.rows:
-            if state == "Running":
-                state = "Players unknown" if count is None else f"{count} online"
-            menu.addAction(
-                f"{name}   ·   {state}",
+        menu.setMinimumWidth(245)
+        menu.addSection("Minecraft servers")
+        for name, state in self.states.items():
+            self.actions[name] = menu.addAction(
+                f"{name}    ·    {state}",
                 lambda checked=False, n=name: self.desktop.server_page(n, "Server"),
             )
+        if not self.states:
+            menu.addAction("New server…", self.desktop.new)
+        if "Running" in self.states.values() and not self.loading:
+            self.loading = True
+
+            def read():
+                try:
+                    rows = list(hosting.status())
+                except Exception:
+                    rows = []
+                try:
+                    self.details.emit(rows)
+                except RuntimeError:
+                    pass
+
+            Thread(target=read, daemon=True).start()
         menu.addSeparator()
-        menu.addAction("Refresh status", self.refresh)
+        menu.addAction("Open Server Manager", self.desktop.restore_app)
+        menu.addAction("System Monitor", self.desktop.open_monitor)
         menu.addAction("Hosting and power…", lambda: self.desktop.navigate("Power"))
         menu.exec(self.mapToGlobal(self.rect().bottomLeft()))
+        self.actions.clear()
         menu.deleteLater()
 
 

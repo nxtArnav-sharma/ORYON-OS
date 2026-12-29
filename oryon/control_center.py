@@ -248,20 +248,9 @@ class ControlCenter:
             if self.desktop:
                 clock.toggled.connect(lambda _: self.desktop.clocktick())
             if not system.live():
-                card(
-                    "Login password",
-                    "Enter your current password in Terminal, then type the new password twice. Typing stays hidden.",
-                    btn(
-                        "Change password…",
-                        lambda: self.spawn(
-                            "foot",
-                            "--hold",
-                            "--title",
-                            "Change password",
-                            "/usr/bin/passwd",
-                        ),
-                    ),
-                )
+                from . import accounts_ui
+
+                accounts_ui.settings(self, card, btn)
                 if os.getenv("ORYON_SHELL"):
                     from . import lockscreen
 

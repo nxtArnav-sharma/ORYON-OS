@@ -27,7 +27,7 @@ SECTIONS = {
     "System": (
         "General",
         "#78869e",
-        "system about time date password user account setup profile name avatar pin lock idle",
+        "system about time date password user account setup profile name avatar pin lock idle login startup graphical administrator terminal sudo",
     ),
     "Network": ("Network", "#2083e8", "wifi wi-fi ethernet internet bluetooth"),
     "Sound": ("Sound", "#dd5864", "volume audio startup chime mute"),
@@ -199,6 +199,8 @@ class SettingsWindow(ControlCenter, QWidget):
             self.desktop.pages.setStyleSheet(
                 self.theme.manager() + assist.colors(self.theme.light)
             )
+            if getattr(self.desktop, "monitor_window", None):
+                self.desktop.monitor_window.apply_theme()
         self.apply_profile()
         if hasattr(self, "content"):
             self.content.setStyleSheet(

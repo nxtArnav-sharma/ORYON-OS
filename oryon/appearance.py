@@ -10,6 +10,7 @@ from . import updates
 
 # Selected backgrounds use white text. Brighter tones are used against dark UI.
 ACCENTS = {
+    "Iris": ("#5751cd", "#b1b1ff"),
     "Blue": ("#205fbc", "#88caff"),
     "Mint": ("#006c58", "#6df0c5"),
     "Violet": ("#7040c4", "#c7abff"),
@@ -52,7 +53,7 @@ def badge(color, text=""):
 
 class Theme:
     def __init__(self):
-        name = preference("accent", "Blue")
+        name = preference("accent", "Iris")
         self.name = name if name in ACCENTS else "Blue"
         self.accent, self.bright = ACCENTS[self.name]
         self.light = updates.flag("light-settings")
@@ -62,7 +63,7 @@ class Theme:
             self.light = 7 <= datetime.now().hour < 19
         self.contrast = updates.flag("high-contrast")
         self.large = updates.flag("large-text")
-        self.background = "#f3f4f8" if self.light else "#191c24"
+        self.background = "#f6f6fb" if self.light else "#20212a"
         self.border = "#acb4c2" if self.light else "#515664"
         if self.contrast:
             self.background = "#ffffff" if self.light else "#090b11"
@@ -75,11 +76,10 @@ class Theme:
                 base = base.replace(f"font-size:{size}px", f"font-size:{size + 2}px")
         base = base.replace("#495dc1", self.accent).replace("#465fc1", self.accent)
         base = base.replace("#44549b", self.accent).replace("#46549b", self.accent)
-        base = base.replace("#6dedf9", self.bright)
-        if self.name != "Blue":
-            base = base.replace("#74f2fb", self.bright).replace("#7cf8ff", self.bright)
-            base = base.replace("#acfaff", QColor(self.bright).lighter(115).name())
-            base = base.replace("#39bfd0", QColor(self.bright).darker(115).name())
+        base = base.replace("#6dedf9", self.bright).replace("#9caeff", self.bright)
+        base = base.replace("#5751cd", self.accent)
+        base = base.replace("#5048bc", QColor(self.accent).darker(111).name())
+        base = base.replace("#443aa7", QColor(self.accent).darker(124).name())
         base += """
         QPushButton#nav:focus,QPushButton#toplink:focus,QPushButton#primary:focus { border:2px solid #ffffff; }
         QListWidget:focus,QSlider::handle:horizontal:focus {border:2px solid #88caff;}
@@ -93,6 +93,50 @@ class Theme:
             QScrollBar::handle:vertical {background:#ffffff;}
             """
         return base
+
+    def sheet(self):
+        """Opaque popovers follow the same theme as Settings and Files."""
+        self_bg, card, edge, text, hint, hover, focus = (
+            (
+                self.background,
+                "#ffffff",
+                "#d0d1de",
+                "#1e2030",
+                "#505469",
+                "#e7e8f3",
+                self.accent,
+            )
+            if self.light
+            else (
+                self.background,
+                "#2b2c36",
+                "#474856",
+                "#f6f7fc",
+                "#c0c2d2",
+                "#393b47",
+                self.bright,
+            )
+        )
+        if self.contrast:
+            edge = text = hint = "#000000" if self.light else "#ffffff"
+            focus = "#00208d" if self.light else "#ffde69"
+        return f"""
+            QFrame#panelBody, QFrame#quickPanel {{
+                background:{self_bg};border:1px solid {edge};border-radius:18px;
+            }}
+            QFrame#quickCard {{background:{card};border:1px solid {edge};border-radius:13px;}}
+            QLabel, QCheckBox, QListWidget {{color:{text};}}
+            QLabel#status,QLabel#hint {{color:{hint};}}
+            QListWidget {{background:{self_bg};border:0;padding:0;outline:0;}}
+            QListWidget::item {{background:{card};border:2px solid transparent;
+                margin:2px 0;border-radius:10px;padding:7px 12px;}}
+            QListWidget::item:hover {{background:{hover};}}
+            QListWidget::item:selected {{background:{self.accent};color:white;}}
+            QListWidget::item:selected:focus {{border:2px solid white;}}
+            QPushButton {{background:{hover};color:{text};border:2px solid transparent;}}
+            QPushButton:hover,QPushButton#primary {{color:white;background:{self.accent};}}
+            QPushButton:focus,QCheckBox:focus,QListWidget:focus {{border:2px solid {focus};}}
+        """
 
     def manager(self):
         if not self.light:
@@ -116,6 +160,8 @@ class Theme:
         """
 
     def panel(self, base):
+        base = base.replace("#242832", "#191a22").replace("#252933", "#2b2c36")
+        base = base.replace("#171b23", "#282934").replace("#363b49", "#393b47")
         base = base.replace("#2568cc", self.accent).replace("#307ce4", self.accent)
         base = base.replace("#4689f2", self.accent if self.light else self.bright)
         focus = self.accent if self.light else self.bright
@@ -179,7 +225,7 @@ def appearance_page(window, card, go):
     theme = window.theme
     mode = card(
         "Appearance",
-        "Applies to Settings and Server Manager. The Dock and menu bar stay dark.",
+        "Use light or dark windows, or switch at 7 am and 7 pm. The Dock and menu bar stay dark.",
     )
 
     def choose_mode(name):
@@ -224,7 +270,7 @@ def appearance_page(window, card, go):
         wallpaper.addLayout(
             row(
                 btn("Choose image…", window.desktop.wallpaper),
-                btn("Restore landscape", lambda: window.desktop.wallpaper(True)),
+                btn("Restore Afterglow", lambda: window.desktop.wallpaper(True)),
             )
         )
     else:

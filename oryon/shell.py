@@ -75,14 +75,25 @@ class Shell(QWidget):
         self.wall = QPixmap()
         self.wall_size = QSize()
         self.window, outer = frame("window", True, 0, 0)
-        self.window.setParent(self)
+        self.standalone_manager = bool(os.getenv("ORYON_SHELL"))
+        self._settings = None
+        if self.standalone_manager:
+            from .visual import app_icon
+
+            self.window.setParent(self, Qt.Window | Qt.FramelessWindowHint)
+            self.window.setWindowTitle("Server Manager")
+            self.window.setWindowIcon(app_icon("block"))
+            self.window.setMinimumSize(690, 440)
+            self.window.hide()
+        else:
+            self.window.setParent(self)
         self.window.installEventFilter(self)
         self.title, title = frame("bar", False, 0, 8)
         self.title.setFixedHeight(39)
         self.title.installEventFilter(self)
         title.setContentsMargins(15, 0, 15, 0)
         for color, tip, action in [
-            ("#ff6158", "Close manager", self.hide_app),
+            ("#ff6158", "Close manager", self.close_manager),
             ("#ffbf42", "Minimize", self.hide_app),
             ("#2bcb66", "Maximize", self.zoom),
         ]:
@@ -255,6 +266,31 @@ class Shell(QWidget):
                 lambda: self.navigate("Updates"),
             ),
         ]
+        self.apps.extend(
+            [
+                ("launcher", "Applications", "#534ba9", "#483679", self.launcher),
+                (
+                    "trash-2",
+                    "Trash",
+                    "#a1b2c3",
+                    "#71859c",
+                    lambda: self.files().show_trash(),
+                ),
+            ]
+        )
+        order = [
+            "launcher",
+            "folder",
+            "compass",
+            "terminal",
+            "block",
+            "network",
+            "activity",
+            "settings",
+            "circle-arrow-up",
+            "trash-2",
+        ]
+        self.apps.sort(key=lambda item: order.index(item[0]))
         self.tiles = {}
         for args in self.apps:
             if args[0] == "settings":
@@ -296,6 +332,8 @@ class Shell(QWidget):
             ("Ctrl+Shift+S", self.screenshot),
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
+            if self.standalone_manager:
+                QShortcut(QKeySequence(key), self.window, activated=fn)
 
     def activate_app(self, app):
         key, _, _, _, launch = app
@@ -395,13 +433,27 @@ class Shell(QWidget):
         )
 
     def eventFilter(self, w, e):
-        if w is getattr(self, "settings", None) and e.type() in (
+        if w is self._settings and e.type() in (
             QEvent.Show,
             QEvent.Hide,
         ):
             tile = self.tiles["settings"]
             tile.setProperty("active", e.type() == QEvent.Show)
             tile.update()
+        if (
+            w is self.window
+            and self.standalone_manager
+            and e.type() in (QEvent.DragEnter, QEvent.Drop)
+        ):
+            if e.type() == QEvent.DragEnter:
+                self.dragEnterEvent(e)
+            else:
+                self.dropEvent(e)
+            return True
+        if w is self.window and self.standalone_manager and e.type() == QEvent.Close:
+            e.ignore()
+            self.close_manager()
+            return True
         if w is self.window and e.type() in (
             QEvent.Move,
             QEvent.Resize,
@@ -414,6 +466,9 @@ class Shell(QWidget):
                 self.zoom()
                 return True
             if e.type() == QEvent.MouseButtonPress:
+                if self.standalone_manager and self.window.windowHandle():
+                    self.window.windowHandle().startSystemMove()
+                    return True
                 self.start_drag = e.globalPosition().toPoint() - self.window.pos()
             if (
                 e.type() == QEvent.MouseMove
@@ -430,7 +485,16 @@ class Shell(QWidget):
         return super().eventFilter(w, e)
 
     def clocktick(self):
-        if hasattr(self, "settings"):
+        if (
+            self._settings is None
+            and hasattr(self, "theme")
+            and updates.flag("auto-theme")
+        ):
+            from .appearance import Theme
+
+            if Theme().light != self.theme.light:
+                self.initial_style()
+        if self._settings is not None:
             from . import laptop
 
             laptop.update_mode(self)
@@ -536,7 +600,7 @@ class Shell(QWidget):
             (self.height() - self.wall.height()) // 2,
             self.wall,
         )
-        if not self.window.isHidden() and not self.full:
+        if not self.standalone_manager and not self.window.isHidden() and not self.full:
             shadow(p, self.window.geometry())
         if not self.dock.isHidden():
             shadow(p, self.dock.geometry(), 20)
@@ -550,6 +614,10 @@ class Shell(QWidget):
         if hasattr(self, "dock_behavior"):
             self.dock_behavior.refresh()
         self.side.setFixedWidth(206 if w >= 1150 else 176)
+        if self.standalone_manager:
+            if self.window.isHidden() and not self.full:
+                self.window.resize(min(1120, w - 50), min(720, h - 142))
+            return
         mx = 0 if self.full else max(8, min((w - 1000) // 2, w // 11), (w - 1260) // 2)
         my = 0 if self.full else max(8, min(35, (h - 700) // 4), (h - 950) // 2)
         target = QRect(
@@ -576,13 +644,28 @@ class Shell(QWidget):
             self.clocktick()
         self.position()
 
-    def showEvent(self, event):
-        self.settings.installEventFilter(self)
-        super().showEvent(event)
+    def close_manager(self):
+        if self.job is not None:
+            return
+        self.hide_app()
+        if self.standalone_manager:
+            page = self.pages.currentWidget()
+            if page:
+                self.pages.removeWidget(page)
+                page.deleteLater()
+            self.sync_controls = None
+            self.log = None
+            self.view = self.current = ""
+
+    def open_monitor(self):
+        from .monitor_window import show_monitor
+
+        show_monitor(self)
 
     def hide_app(self):
         if self.motion.state() == QPropertyAnimation.Running:
             self.position()
+        self.stop_log()
         self.window.hide()
         self.dock.setVisible(any(not t.isHidden() for t in self.tiles.values()))
         if hasattr(self, "timer"):
@@ -593,7 +676,18 @@ class Shell(QWidget):
 
     def restore_app(self):
         entering = self.window.isHidden()
-        self.window.show()
+        if not self.view:
+            self.reload()
+        if self.standalone_manager:
+            if self.window.isMinimized():
+                self.window.showNormal()
+            self.window.show()
+            self.window.raise_()
+            self.window.activateWindow()
+        else:
+            self.window.show()
+        if self.view == "Console" and self.log_proc is None:
+            self.watch_log()
         self.app_title.setText("Server Manager")
         self.dock.setVisible(
             not self.full and any(not t.isHidden() for t in self.tiles.values())
@@ -603,17 +697,25 @@ class Shell(QWidget):
         self.tiles["block"].setProperty("active", True)
         self.tiles["block"].update()
 
-        if entering and not self.full:
+        if entering and not self.full and not self.standalone_manager:
             target = self.window.geometry()
             self.window.setGeometry(target.adjusted(12, 30, -12, 6))
             self.position(True)
 
     def zoom(self):
         self.restore_app()
+        if self.standalone_manager:
+            if self.window.isMaximized():
+                self.window.showNormal()
+            else:
+                self.window.showMaximized()
+            return
         self.full = not self.full
         self.position(True)
 
     def navigate(self, key):
+        if key == "Monitor":
+            return self.open_monitor()
         if key in system.SECTIONS:
             return self.open_settings(key)
         self.restore_app()
@@ -640,7 +742,7 @@ class Shell(QWidget):
                 ("System Settings", lambda: self.navigate("System")),
                 ("Server preferences", lambda: self.navigate("Preferences")),
                 ("Monitor", lambda: self.navigate("Monitor")),
-                ("Refresh", lambda: self.navigate(self.view)),
+                ("Refresh", lambda: self.navigate(self.view or "Overview")),
             ],
             "Window": [
                 ("All windows", self.overview),
@@ -654,7 +756,7 @@ class Shell(QWidget):
                     lambda: QMessageBox.information(
                         self,
                         "ORYON OS",
-                        f"Server Manager {VERSION}\nArnav Sharma · Noncommercial preview\nCtrl+Space opens apps. F11 resizes the manager.",
+                        f"ORYON OS {VERSION}\nArnav Sharma · Noncommercial preview\nCtrl+Space opens apps. F11 resizes the manager.",
                     ),
                 ),
                 (
@@ -768,8 +870,9 @@ class Shell(QWidget):
             d.accept()
 
         terms = {"settings": "System", "circle-arrow-up": "Updates"}
-        for i, (a, title, s, f, fn) in enumerate(self.apps):
-            fn = lambda app=self.apps[i]: self.activate_app(app)
+        shown_apps = [app for app in self.apps if app[0] != "launcher"]
+        for i, (a, title, s, f, fn) in enumerate(shown_apps):
+            fn = lambda app=shown_apps[i]: self.activate_app(app)
             col = QVBoxLayout()
             b = DockIcon(a, title, s, f, lambda action=fn: choose(action))
             b.setAutoDefault(False)
@@ -900,6 +1003,11 @@ class Shell(QWidget):
         )
 
     def end_helpers(self):
+        if getattr(self, "monitor_window", None):
+            self.monitor_window.stop()
+        self.stop_log()
+        if hasattr(self, "server_indicator"):
+            self.server_indicator.stop()
         for key in ("_swayidle", "_sunset"):
             child = getattr(self, key, None)
             if child:
@@ -989,5 +1097,7 @@ class Shell(QWidget):
     def request_power(self, action):
         from .power_ui import ask
 
-        parent = self.settings if self.settings.isVisible() else self
+        parent = (
+            self._settings if self._settings and self._settings.isVisible() else self
+        )
         ask(parent, action, lambda: self.job or self.admin_task or self.session_busy())

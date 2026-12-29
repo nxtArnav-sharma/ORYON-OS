@@ -7,8 +7,10 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent,
+    QEasingCurve,
     QFileSystemWatcher,
     QPoint,
+    QPropertyAnimation,
     QSize,
     Qt,
     QThreadPool,
@@ -26,32 +28,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QWidget
 
-from . import hotkeys, system, updates
+from . import appearance, hotkeys, system, updates
 from .visual import frame, icon
 
 STYLE = """
-QFrame#quickPanel {background:#1c202c;border:1px solid #69758c;border-radius:18px;}
-QFrame#quickCard {background:#2b3040;border:1px solid #3c4355;border-radius:13px;}
-QLabel#status {color:#ccd3e5;}
 QPushButton {border:2px solid transparent;padding:5px 7px;border-radius:8px;}
 QPushButton#detail {background:transparent;text-align:left;font-weight:600;}
-QPushButton#detail:hover {background:#404858;}
-QPushButton#switch {background:#454e61;font-weight:600;border-radius:13px;}
+QPushButton#detail:hover {background:rgba(128,128,152,40);}
+QPushButton#switch {font-weight:600;border-radius:13px;min-width:22px;}
 QPushButton#switch:checked {background:#3268d7;color:white;}
-QPushButton#switch:disabled {background:#393f4e;color:#c1c6d3;}
-QPushButton:hover {background:#46526c;}
+QPushButton#switch:disabled {background:rgba(128,128,152,26);}
+QPushButton:hover {background:#3268d7;}
 QPushButton:focus, QPushButton#detail:focus, QPushButton#switch:focus, QSlider:focus {border:2px solid #92eeff;}
 QSlider {min-height:24px;border:2px solid transparent;border-radius:8px;padding:0 4px;}
 QSlider::groove:horizontal {height:10px;background:#4c5567;border-radius:5px;}
 QSlider::sub-page:horizontal {background:#71f4ff;border-radius:5px;}
 QSlider::handle:horizontal {background:#fff;width:20px;border-radius:10px;margin:-5px 0;}
 QSlider::handle:horizontal:disabled, QSlider::sub-page:horizontal:disabled {background:#626e83;}
-"""
-
-CONTRAST = """
-QFrame#quickPanel, QFrame#quickCard {background:#101218;border:2px solid #edffff;}
-QLabel#status,QLabel#hint,QPushButton#switch:disabled,QLabel {color:#ffffff;}
-QPushButton:focus,QPushButton#detail:focus,QPushButton#switch:focus,QSlider:focus {border:2px solid #ffde67;}
 """
 
 
@@ -98,13 +91,13 @@ def adjust(section, target):
     return hotkeys.audio(target)
 
 
-def _radio_icon(name):
+def _radio_icon(name, ink):
     # P3 does not include the Qt SVG image plugin.
     tile = QPixmap(48, 48)
     tile.fill(Qt.transparent)
     p = QPainter(tile)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(QPen(QColor("#8ac8ff"), 4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setPen(QPen(QColor(ink), 4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     if name == "Wi-Fi":
         for radius in (27, 17, 8):
             p.drawArc(
@@ -141,6 +134,10 @@ class Controls(QWidget):
         self.setAccessibleName("Control Center")
         self.panel, box = frame("quickPanel", True, 15, 10)
         self.panel.setParent(self)
+        self.arrival = QPropertyAnimation(self.panel, b"pos", self)
+        self.arrival.setEasingCurve(QEasingCurve.OutCubic)
+        self.arrival.setDuration(145)
+        self.detail_icons = {}
         header = QHBoxLayout()
         title = QLabel("Control Center")
         title.setObjectName("section")
@@ -165,7 +162,7 @@ class Controls(QWidget):
                 "detail",
                 f"{name} settings",
             )
-            button.setIcon(_radio_icon(name))
+            self.detail_icons[name] = button
             button.setIconSize(QSize(21, 21))
             head.addWidget(button, 1)
             switch = _button("…", lambda n=name: self.toggle_radio(n), "switch", name)
@@ -193,7 +190,7 @@ class Controls(QWidget):
                 "detail",
                 f"Open {key} settings",
             )
-            button.setIcon(icon(system.SECTIONS[key], "#9cd9ff"))
+            self.detail_icons[key] = button
             button.setIconSize(QSize(20, 20))
             head.addWidget(button)
             head.addStretch()
@@ -228,7 +225,7 @@ class Controls(QWidget):
             ("System", "Settings"),
         ):
             button = _button(title, lambda k=key: self.open_settings(k))
-            button.setIcon(icon(system.SECTIONS[key]))
+            self.detail_icons[key] = button
             footer.addWidget(button, 1)
         box.addLayout(footer)
         self.close_key = QShortcut(QKeySequence("Escape"), self, activated=self.hide)
@@ -342,12 +339,32 @@ class Controls(QWidget):
         self.desktop.navigate(key)
 
     def place(self):
+        self.arrival.stop()
         self.setGeometry(self.desktop.rect())
         self.panel.move(self.width() - self.panel.width() - 12, 40)
 
     def reveal(self, anchor):
         self.anchor = anchor
-        self.setStyleSheet(STYLE + (CONTRAST if updates.flag("high-contrast") else ""))
+        theme = appearance.Theme()
+        ink = theme.accent if theme.light else theme.bright
+        if theme.contrast:
+            ink = "#002075" if theme.light else "#ffde67"
+        style = STYLE.replace("#3268d7", theme.accent).replace("#71f4ff", ink)
+        style = style.replace("#92eeff", ink)
+        if theme.light:
+            style = style.replace("#4c5567", "#d0d1de")
+            style += "QSlider::handle:horizontal {border:1px solid #62667a;}"
+        detail = "#1e2030" if theme.light else "#f6f7fc"
+        style += f"QPushButton:hover,QPushButton#detail:hover {{color:{detail};background:rgba(128,128,152,50);}}"
+        if theme.contrast:
+            style += f"QPushButton, QPushButton#switch {{border:1px solid {detail};}}"
+            style += f"QPushButton:focus, QPushButton#switch:focus {{border:2px solid {ink};}}"
+        self.setStyleSheet(theme.sheet() + style)
+        for key, button in self.detail_icons.items():
+            if key in self.radios:
+                button.setIcon(_radio_icon(key, ink))
+            else:
+                button.setIcon(icon(system.SECTIONS[key], ink))
         self.panel.setFixedWidth(448 if updates.flag("large-text") else 412)
         self.message("")
         for switch, status in self.radios.values():
@@ -365,6 +382,11 @@ class Controls(QWidget):
         self.place()
         self.show()
         self.raise_()
+        if not (updates.flag("reduced-motion") or updates.flag("power-saver")):
+            end = self.panel.pos()
+            self.arrival.setStartValue(end - QPoint(0, 10))
+            self.arrival.setEndValue(end)
+            self.arrival.start()
         self.desktop.installEventFilter(self)
         self.close_button.setFocus()
         if os.getenv("XDG_RUNTIME_DIR"):
@@ -387,6 +409,7 @@ class Controls(QWidget):
         event.accept()
 
     def hideEvent(self, event):
+        self.arrival.stop()
         try:
             self.desktop.removeEventFilter(self)
         except RuntimeError:

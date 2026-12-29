@@ -97,6 +97,12 @@ def _preflight(root, folder):
     )
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     free = shutil.disk_usage(folder).free
+    from . import native
+
+    estimate = native.estimate(root)
+    if estimate is not None:
+        c.check(estimate <= free, "Not enough free space for a verified backup.")
+        return
     required = 256 * 1024**2
     for index, item in enumerate(_files(root), 1):
         c.check(index < 150000, "Too many files for a verified backup.")

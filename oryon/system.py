@@ -163,9 +163,9 @@ def start_page():
 
     root = Path.home() / ".local/share/oryon/browser"
     root.mkdir(parents=True, exist_ok=True)
-    image = root / "lake.png"
+    image = root / "afterglow.png"
     if not image.is_file():
-        image.write_bytes(files("oryon").joinpath("assets", "lake.png").read_bytes())
+        image.write_bytes(files("oryon").joinpath("assets", image.name).read_bytes())
     page = root / "index.html"
     atomic(
         page, files("oryon").joinpath("assets", "start.html").read_text(encoding="utf8")

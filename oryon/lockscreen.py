@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QCheckBox, QComboBox, QMessageBox
 
 from . import appearance, pin, pin_service, system, updates
-from .visual import Logo, pix
+from .visual import Logo
 
 
 def available():
@@ -43,11 +43,13 @@ def background(size):
     canvas.fill(QColor("#0d1729"))
     p = QPainter(canvas)
     if not theme.contrast:
-        lake = pix("lake.png").scaled(
+        from .laptop import wallpaper
+
+        lake = wallpaper().scaled(
             size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
         )
         p.drawPixmap((w - lake.width()) // 2, (h - lake.height()) // 2, lake)
-        p.fillRect(canvas.rect(), QColor(5, 11, 28, 168))
+        p.fillRect(canvas.rect(), QColor(7, 9, 28, 148))
     p.save()
     p.translate(30, 24)
     Logo.draw(p, 38)

@@ -64,11 +64,12 @@ def healthy(window):
 def report():
     """Allowlist diagnostics. No logs, account, serial numbers, addresses or server names."""
     import platform
-    from . import system
+    from . import system, native
 
     lines = [
         "ORYON " + VERSION,
         "Kernel  " + platform.release(),
+        "Engine  " + ("Native available" if native.executable() else "Python fallback"),
         "Session  " + ("Wayland" if os.getenv("WAYLAND_DISPLAY") else "Other"),
         "Profile  " + ("Live" if system.live() else "Installed"),
         "Free space  %.1f GiB" % (shutil.disk_usage(Path.home()).free / 2**30),

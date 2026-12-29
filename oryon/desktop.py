@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import content, host, network, playit, profiles, system, worlds
+from . import content, host, network, playit, profiles, system, updates, worlds
 from . import core as c
 from .manager_tools import ManagerTools
 from .shell import Shell
@@ -91,25 +91,125 @@ class Job(QThread):
 class Window(ManagerTools, Shell):
     def __init__(self):
         super().__init__()
-        from .settings_window import SettingsWindow
-
         self.setAcceptDrops(True)
-        self.job = None
+        self.window.setAcceptDrops(True)
+        self.job = self.log_proc = None
         self.view = self.current = ""
-        self.settings = SettingsWindow(self)
-        self.busy = QProgressBar(self)
+        self.busy = QProgressBar(self.window)
         self.busy.setRange(0, 0)
-        self.busy.setTextVisible(False)
         self.busy.hide()
-        self.reload()
-        self.select.currentTextChanged.connect(lambda _: self.showpage(self.view))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(2000)
+        self.timer.setInterval(2000)
+        self.initial_style()
+        if self.standalone_manager:
+            self.hide_app()
+            # Opening General is independent of opening Server Manager.
+            self.update_check = None
+            self.check_at = 0
+            if sys.platform == "linux" and not os.environ.get("ORYON_OFFLINE"):
+                self.update_poll = QTimer(self)
+                self.update_poll.timeout.connect(self.check_release)
+                self.update_poll.start(30000)
+                QTimer.singleShot(2500, self, self.check_release)
+        else:
+            self.reload()
+            self.timer.start()
+        self.select.currentTextChanged.connect(
+            lambda _: self.showpage(self.view or "Overview")
+        )
+
+    def initial_style(self):
+        from . import appearance, assist
+
+        self.theme = appearance.Theme()
+        app = QApplication.instance()
+        app.setStyleSheet(self.theme.global_style(STYLE) + assist.colors(False))
+        app.setProperty("oryonLight", self.theme.light)
+        self.pages.setStyleSheet(self.theme.manager() + assist.colors(self.theme.light))
+        name = appearance.display_name()
+        self.account.setText(
+            "  "
+            + self.account.fontMetrics()
+            .elidedText(name, Qt.ElideRight, 107)
+            .replace("&", "&&")
+        )
+        self.account.setIcon(appearance.badge(self.theme.accent, name))
+
+    def check_release(self):
+        if (
+            self._settings
+            or self.update_check
+            or self.job
+            or time.monotonic() < self.check_at
+        ):
+            return
+        try:
+            if not any(
+                p.read_text().strip() == "up"
+                for p in Path("/sys/class/net").glob("*/operstate")
+                if p.parent.name != "lo"
+            ):
+                return
+        except OSError:
+            return
+        self.update_check = Job(updates.release)
+        self.update_check.done.connect(self.checked_release)
+        self.update_check.finished.connect(self.checked_finished)
+        self.update_check.start()
+
+    def checked_finished(self):
+        self.update_check = None
+
+    def checked_release(self, value, error):
+        self.check_at = time.monotonic() + (600 if error else 86400)
+        if value and not self._settings:
+            self.settings.online = True
+            self.settings.last_check = time.monotonic()
+            self.settings.release_available(value, error)
+
+    @property
+    def settings(self):
+        if self._settings is None:
+            from .settings_window import SettingsWindow
+
+            self._settings = SettingsWindow(self)
+            self._settings.installEventFilter(self)
+            if hasattr(self, "update_poll"):
+                self.update_poll.stop()
+        return self._settings
 
     @property
     def admin_task(self):
-        return self.settings.busy_action()
+        return (self._settings and self._settings.busy_action()) or getattr(
+            self, "update_check", None
+        )
+
+    def stop_log(self):
+        if self.log_proc is not None:
+            from . import native
+
+            proc, self.log_proc = self.log_proc, None
+            native.stop(proc)
+
+    def watch_log(self):
+        if not self.standalone_manager or not self.current:
+            return
+        from . import native
+
+        self.stop_log()
+        self.log_proc = native.watch_log(self, self.current, self.log_change)
+
+    def log_change(self, text):
+        if text is None:
+            self.log_proc = None
+            return
+        if self.view == "Console" and self.log and self.log.toPlainText() != text:
+            bar = self.log.verticalScrollBar()
+            follow = bar.value() == bar.maximum()
+            pos = bar.value()
+            self.log.setPlainText(text)
+            bar.setValue(bar.maximum() if follow else pos)
 
     def open_settings(self, key="System"):
         self.settings.open_section(key)
@@ -128,7 +228,8 @@ class Window(ManagerTools, Shell):
             return
         self.setEnabled(False)
         self.caption.setText("Working…")
-        self.busy.setGeometry(0, 29, self.width(), 4)
+        self.busy.setGeometry(0, 35, self.window.width(), 4)
+        self.busy.raise_()
         self.busy.show()
         self.job = Job(fn)
         self.success = success
@@ -293,7 +394,10 @@ class Window(ManagerTools, Shell):
                         return str(e)
 
             def created(error):
+                self.restore_app()
                 self.reload(args[0])
+                if hasattr(self, "server_indicator"):
+                    self.server_indicator.refresh()
                 if error:
                     QMessageBox.warning(self, "Installation incomplete", error)
 
@@ -339,7 +443,8 @@ class Window(ManagerTools, Shell):
         if not self.window.isVisible() or not self.isEnabled():
             return
         if self.view == "Server" and self.current:
-            self.sync_controls()
+            if not self.stream_active():
+                self.sync_controls()
         if (
             self.view in ("Overview", "Servers")
             and time.monotonic() - self.list_refresh > 6
@@ -347,7 +452,9 @@ class Window(ManagerTools, Shell):
             self.list_refresh = time.monotonic()
             if c.names() != list(self.card_states):
                 self.reload()
-            elif any(c.state(k) != state for k, state in self.card_states.items()):
+            elif not self.stream_active() and self.card_states != c.states(
+                list(self.card_states)
+            ):
                 self.showpage(self.view)
         if (
             self.view == "Console"
@@ -355,11 +462,23 @@ class Window(ManagerTools, Shell):
             and self.current
             and self.isVisible()
         ):
-            text = c.tail(self.current)
-            if self.log.toPlainText() != text:
-                self.log.setPlainText(text)
-                bar = self.log.verticalScrollBar()
-                bar.setValue(bar.maximum())
+            if not self.log_proc:
+                self.log_change(c.tail(self.current))
+
+    def stream_active(self):
+        status = getattr(self, "server_indicator", None)
+        return bool(status and status.streaming())
+
+    def server_changes(self, states):
+        if not self.window.isVisible() or self.job:
+            return
+        if self.view == "Server" and self.current:
+            self.sync_controls(states.get(self.current, "Stopped"))
+        elif self.view in ("Overview", "Servers") and self.card_states != states:
+            if list(self.card_states) != list(states):
+                self.reload()
+            else:
+                self.showpage(self.view)
 
     def server_list(self, layout):
         self.list_refresh = time.monotonic()
@@ -376,9 +495,14 @@ class Window(ManagerTools, Shell):
             )
             layout.addWidget(card)
             return
-        for i, name in enumerate(c.names()):
+        names = c.names()
+        if self.stream_active() and set(self.server_indicator.states) == set(names):
+            states = self.server_indicator.states
+        else:
+            states = c.states(names)
+        for i, name in enumerate(names):
             cfg = c.config(name)
-            state = c.state(name)
+            state = states[name]
             self.card_states[name] = state
             card, box = frame(pad=10, gap=16)
             box.addWidget(Landscape(i % 2, 76, 220 if self.width() > 1120 else 134))
@@ -594,6 +718,7 @@ class Window(ManagerTools, Shell):
     def showpage(self, key):
         if key in system.SECTIONS:
             return self.open_settings(key)
+        self.stop_log()
         self.view = key
         n = self.current = self.select.currentText()
         detail = key in ("Server", "Console", "Options", "Players", "Files", "Hosting")
@@ -976,8 +1101,8 @@ class Window(ManagerTools, Shell):
                 ),
             )
 
-            def sync_controls():
-                state = c.state(n)
+            def sync_controls(state=None):
+                state = state or c.state(n)
                 service.setText("●   " + state)
                 service.setStyleSheet(
                     "color:"
@@ -1095,6 +1220,7 @@ class Window(ManagerTools, Shell):
             line.returnPressed.connect(send)
             layout.addLayout(row(line, btn("Send", send, "primary")))
             self.refresh()
+            self.watch_log()
             return
         elif key == "Backups":
             self.full_backups(layout, n)

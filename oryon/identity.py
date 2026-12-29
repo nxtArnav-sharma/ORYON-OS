@@ -2,6 +2,7 @@
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt
@@ -12,18 +13,17 @@ from .visual import Logo, pix
 
 
 def artwork(settings):
+    if settings:
+        return pix("tile-settings.png")
     tile = QPixmap(128, 128)
     tile.fill(Qt.transparent)
     p = QPainter(tile)
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#25314c" if settings else "#102035"))
+    p.setBrush(QColor("#102035"))
     p.drawRoundedRect(0, 0, 128, 128, 30, 30)
-    if settings:
-        p.drawPixmap(20, 20, 88, 88, pix("settings", size=48))
-    else:
-        p.translate(12, 12)
-        Logo.draw(p, 104)
+    p.translate(12, 12)
+    Logo.draw(p, 104)
     p.end()
     return tile
 
@@ -40,10 +40,20 @@ def register(data, app_id, title, mode, tile):
         encoding="utf8"
     ):
         return
-    if not icon.exists():
+    if not icon.exists() or (
+        entry.exists()
+        and not icon.is_symlink()
+        and QPixmap(str(icon)).toImage() != tile.toImage()
+    ):
         icon.parent.mkdir(exist_ok=True, parents=True)
-        if not tile.save(str(icon)):
-            raise OSError("Could not write ORYON icon")
+        with tempfile.NamedTemporaryFile(dir=icon.parent, delete=False) as temp:
+            pending = Path(temp.name)
+        try:
+            if not tile.save(str(pending), "PNG"):
+                raise OSError("Could not write ORYON icon")
+            pending.replace(icon)
+        finally:
+            pending.unlink(missing_ok=True)
     if not entry.exists() or entry.read_text(encoding="utf8") != text:
         updates.atomic(entry, text)
 

@@ -3,6 +3,7 @@
 import hashlib
 import io
 import mmap
+import os
 import re
 import shutil
 import sys
@@ -36,9 +37,25 @@ def package(live=False):
                 ".json",
             ):
                 out.write(path, path.relative_to(ROOT).as_posix())
+        engine = os.getenv("ORYON_ENGINE")
+        if engine:
+            binary = Path(engine).read_bytes()
+            if (
+                not binary.startswith(b"\x7fELF\x02\x01")
+                or binary[18:20] != b">\0"
+                or not 4096 < len(binary) <= 10 * 1024**2
+            ):
+                raise ValueError("Expected a Linux x86-64 engine")
+            out.writestr("native/oryon-engine", binary)
+            out.writestr("native/sha256", hashlib.sha256(binary).hexdigest())
+            for name in ("LICENSES.txt", "Cargo.lock"):
+                path = ROOT / "native" / name
+                out.write(path, "native/" + name)
         for file in ("NOTICE", "LICENSE"):
             out.write(ROOT / file, file)
     if not live:
+        if len(stream.getvalue()) > 32 * 1024**2:
+            raise ValueError("Exceeds signed updater size limit")
         return stream.getvalue()
     # Fixed-length ZIP member for local preview rebuilds without remaking Debian.
     with zipfile.ZipFile(stream, "a") as out:

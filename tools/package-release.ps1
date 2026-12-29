@@ -11,6 +11,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version" }
     $out = New-Item -ItemType Directory -Path "build/releases/v$version" -Force
     $package = Join-Path $out.FullName "oryon.pyz"
+    if (!$env:ORYON_ENGINE) {
+        $env:ORYON_ENGINE = (Resolve-Path -LiteralPath "build/rust8/x86_64-unknown-linux-musl/release/oryon-engine").Path
+    }
     python tools/bundle.py release $package
     if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
     & $OpenSSL pkeyutl -sign -rawin -inkey $KeyFile -in $package -out "$package.sig"

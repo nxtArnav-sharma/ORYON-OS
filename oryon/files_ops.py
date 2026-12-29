@@ -237,3 +237,33 @@ def toggle_volume(volume):
     )
     system.output("udisksctl", *options, "--block-device", volume.device, timeout=45)
     return devices()
+
+
+def inventory(path):
+    """Measure logical size without following links or crossing filesystems."""
+    from . import native
+
+    result = native.inventory(path)
+    if result is not None:
+        return result
+    dev = path.lstat().st_dev
+    pending = [path]
+    files = size = skipped = visited = 0
+    while pending:
+        current = pending.pop()
+        visited += 1
+        meta = current.lstat()
+        if meta.st_dev != dev:
+            skipped += 1
+        elif stat.S_ISREG(meta.st_mode):
+            files += 1
+            size += meta.st_size
+        elif stat.S_ISDIR(meta.st_mode):
+            with os.scandir(current) as entries:
+                for item in entries:
+                    if visited + len(pending) >= 500000:
+                        raise ValueError("Too many items to measure.")
+                    pending.append(Path(item.path))
+        else:
+            skipped += 1
+    return files, size, skipped

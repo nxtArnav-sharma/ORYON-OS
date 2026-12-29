@@ -133,6 +133,8 @@ def unit(name):
 
 
 def state(name):
+    from .native import ACTIVE
+
     if os.name != "posix" or not shutil.which("systemctl"):
         return "Unavailable"
     r = subprocess.run(
@@ -141,14 +143,22 @@ def state(name):
         text=True,
         timeout=4,
     )
-    return {
-        "active": "Running",
-        "activating": "Starting",
-        "deactivating": "Stopping",
-        "inactive": "Stopped",
-        "failed": "Failed",
-        "unknown": "Stopped",
-    }.get(r.stdout.strip(), "Unavailable")
+    return ACTIVE.get(r.stdout.strip(), "Unavailable")
+
+
+def states(profiles=None):
+    """One read-only D-Bus query for the whole list, with a portable fallback."""
+    from . import native
+
+    profiles = list(names() if profiles is None else profiles)
+    if not profiles:
+        return {}
+    for name in profiles:
+        path(name)
+    snapshot = native.states()
+    if snapshot is None:
+        return {name: state(name) for name in profiles}
+    return {name: snapshot.get(name, "Stopped") for name in profiles}
 
 
 def stopped(name):

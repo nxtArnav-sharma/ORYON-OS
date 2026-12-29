@@ -138,7 +138,11 @@ class Gestures(QObject):
             return
         if action == "Desktop":
             d.hide_app()
-            for panel in (d.settings, getattr(d, "files_window", None)):
+            for panel in (
+                getattr(d, "_settings", None),
+                getattr(d, "monitor_window", None),
+                getattr(d, "files_window", None),
+            ):
                 if panel and panel.isVisible():
                     panel.showMinimized()
             d.raise_()

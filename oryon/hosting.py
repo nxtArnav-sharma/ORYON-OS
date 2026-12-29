@@ -134,13 +134,20 @@ def players(port):
 
 
 def status():
+    profiles = []
     for name in core.names():
         try:
             core.path(name)
         except ValueError:
             continue
+        profiles.append(name)
+    try:
+        states = core.states(profiles)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        states = {}
+    for name in profiles:
         try:
-            state = core.state(name)
+            state = states.get(name, "Unavailable")
             cfg = core.config(name)
             port = cfg["port"]
             count = players(port) if state == "Running" else None

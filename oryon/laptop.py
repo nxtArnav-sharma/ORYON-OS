@@ -3,12 +3,12 @@
 import os
 import re
 import shutil
+from importlib.resources import files
 from pathlib import Path
-from PySide6.QtCore import QSize, QProcess
+from PySide6.QtCore import QSize, QProcess, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QCheckBox, QMessageBox, QPushButton
+from PySide6.QtWidgets import QButtonGroup, QCheckBox, QMessageBox, QPushButton
 from . import appearance, system, updates
-from .visual import pix
 
 
 def tools(w, box, label, *names):
@@ -370,12 +370,24 @@ def access(w, card):
     assist.controls(w, card)
 
 
-SCENES = {"Lake": None, "Twilight": "#603289", "Ember": "#b24f24", "Lagoon": "#04786d"}
+SCENES = {
+    "Afterglow": None,
+    "Lake": None,
+    "Twilight": "#603289",
+    "Ember": "#b24f24",
+    "Lagoon": "#04786d",
+}
 
 
-def wallpaper(name=None):
-    name = name or appearance.preference("scene", "Lake")
-    pm = QPixmap(pix("lake.png"))
+def wallpaper(name=None, width=None):
+    name = name or appearance.preference("scene", "Afterglow")
+    # The shell retains its own scaled copy. Avoid caching a second full-size
+    # surface and blend variants at thumbnail resolution in the chooser.
+    src = "afterglow.png" if name == "Afterglow" else "lake.png"
+    pm = QPixmap()
+    pm.loadFromData(files("oryon").joinpath("assets", src).read_bytes())
+    if width:
+        pm = pm.scaledToWidth(width, Qt.SmoothTransformation)
     overlay = SCENES.get(name)
     if overlay:
         p = QPainter(pm)
@@ -396,12 +408,20 @@ def gallery(d, box):
         d.update()
 
     buttons = []
+    group = QButtonGroup(box.parentWidget())
+    current = appearance.preference("scene", "Afterglow")
+    custom = (updates.SETTINGS / "wallpaper").is_file()
     for scene in SCENES:
         b = QPushButton()
+        group.addButton(b)
+        b.setObjectName("choice")
+        b.setCheckable(True)
+        b.setChecked(not custom and current == scene)
         b.setToolTip(scene)
         b.setAccessibleName(scene + " landscape")
-        b.setIcon(QIcon(wallpaper(scene).scaledToWidth(108)))
-        b.setIconSize(QSize(108, 60))
+        b.setIcon(QIcon(wallpaper(scene, 220)))
+        b.setIconSize(QSize(110, 62))
         b.clicked.connect(lambda _, s=scene: apply(s))
         buttons.append(b)
-    box.addLayout(row(*buttons))
+    for j in range(0, len(buttons), 3):
+        box.addLayout(row(*buttons[j : j + 3], None))

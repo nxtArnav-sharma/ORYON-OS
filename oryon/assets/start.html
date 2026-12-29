@@ -1,18 +1,48 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; form-action https://duckduckgo.com">
-<title>ORYON | Start</title>
+<title>ORYON · Start</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(#07132766,#081027ab),url(lake.png) center/cover #111627;color:white;font:16px Inter,sans-serif}
-main{width:min(680px,92vw);padding:32px;border-radius:18px;border:1px solid #434e68;background:#151b29;box-shadow:0 15px 44px #03061955}
-h1{margin:0 0 25px;font-size:25px;letter-spacing:2px}span{color:#79efff}
-form,nav{display:flex;gap:10px}nav{flex-wrap:wrap;margin-top:18px}
-input,button,a{border-radius:9px;padding:14px;font:inherit;border:1px solid #3a455d;background:#212b40;color:white}
-input{min-width:0;flex:1}button{background:#73edff;color:#081322;font-weight:650;cursor:pointer}
-a{flex:1;text-align:center;text-decoration:none;white-space:nowrap;font-size:14px}a:hover,input:focus{border-color:#73edff}
-p{color:#acb7d1;font-size:13px;margin:24px 0 0}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(#11132740,#06132f55),url(afterglow.png) center/cover #111525;color:#f6f7fc;font:15px Inter,system-ui,sans-serif}
+main{width:min(640px,92vw);padding:clamp(18px,4vw,34px);border-radius:24px;border:1px solid #515261;background:#20212a;box-shadow:0 18px 48px #03061959}
+h1{display:flex;align-items:center;gap:12px;margin:0 0 26px;font-size:23px;letter-spacing:1.5px}
+form,nav{display:flex;gap:10px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);margin-top:20px}
+input,button,a{border-radius:10px;padding:13px 12px;font:inherit;border:1px solid #424453;color:inherit}
+input{min-width:0;flex:1;background:#171820}
+input::placeholder{color:#bfc2d3}
+button{background:#5751cd;color:white;font-weight:600;border-color:transparent;cursor:pointer}
+button:hover{background:#4a43be}
+a{display:grid;justify-items:center;gap:10px;background:#2b2c36;text-decoration:none;font-size:13px;font-weight:550;padding:14px 3px}
+a:hover{background:#383b4c}
+a:focus,input:focus,button:focus{outline:3px solid #b1b1ff;outline-offset:2px}
+p{color:#bbc0d2;font-size:13px;margin:24px 0 0}
+kbd{font:inherit;color:inherit;background:#81849833;border:1px solid #81849844;border-radius:5px;padding:2px 5px}
+svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;width:26px;height:26px;stroke-width:1.8}
+h1 svg{width:36px;height:36px;color:#71f4ff}
+@media(max-width:530px){nav{grid-template-columns:1fr 1fr}}
+@media(prefers-color-scheme:light){
+main{background:#f6f6fb;color:#1e2030;border-color:#fff}
+input,a{background:#fff;border-color:#d0d1de}a:hover{background:#e5e6fa}
+p,input::placeholder{color:#51576a}h1 svg{color:#5751cd}
+a:focus,input:focus,button:focus{outline-color:#5751cd}a svg{filter:brightness(.65)}
+}
 </style>
-<main><h1>ORYON <span>OS</span></h1>
-<form action="https://duckduckgo.com/" method="get"><input name="q" placeholder="Search DuckDuckGo" aria-label="Web search" required><button>Search</button></form>
-<nav><a href="https://playit.gg/account/tunnels">Playit console</a><a href="https://modrinth.com/">Modrinth</a><a href="https://www.curseforge.com/minecraft">CurseForge</a><a href="https://github.com/nxtArnav-sharma/ORYON-OS">ORYON</a></nav>
-<p>Local start page &nbsp; &middot; &nbsp; Press Ctrl+L to enter a web address.</p></main></html>
+<main>
+<h1><svg aria-hidden="true" viewBox="-24 -24 48 48"><ellipse rx="22" ry="10" transform="rotate(-24)" stroke-width="2.7" stroke-dasharray="42 9 34 22"/><path fill="currentColor" d="M0-22Q2-3 15 0Q2 3 0 22Q-2 3-15 0Q-2-3 0-22"/></svg>ORYON OS</h1>
+<form action="https://duckduckgo.com/" method="get">
+<input name="q" type="search" placeholder="Search DuckDuckGo" aria-label="Web search" autofocus required>
+<button>Search</button>
+</form>
+<nav aria-label="Shortcuts">
+<a href="https://playit.gg/account/tunnels"><svg aria-hidden="true" viewBox="0 0 24 24" color="#84d8ff"><path d="M2 20V12a10 10 0 0 1 20 0v8M7 20V12a5 5 0 0 1 10 0v8M10 20l2-8 2 8"/></svg>Playit console</a>
+<a href="https://modrinth.com/"><svg aria-hidden="true" viewBox="0 0 24 24" color="#64e3ae"><path d="M12 2l9 5v10l-9 5-9-5V7Zm0 20V12L3 7m9 5 9-5"/></svg>Modrinth</a>
+<a href="https://www.curseforge.com/minecraft"><svg aria-hidden="true" viewBox="0 0 24 24" color="#ffae7a"><path d="M2 6h20l-5 7h-3v3l4 3H6l4-3v-3H7Z"/></svg>CurseForge</a>
+<a href="https://github.com/nxtArnav-sharma/ORYON-OS"><svg aria-hidden="true" viewBox="0 0 24 24" color="#b1b1ff"><path d="M7 6l-5 6 5 6M17 6l5 6-5 6M14 4l-4 16"/></svg>ORYON</a>
+</nav>
+<p>Press <kbd>Ctrl + L</kbd> to enter a web address.</p>
+</main>
+</html>

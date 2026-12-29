@@ -1,4 +1,4 @@
-"""Request optional swaylock-only PIN setup from an installed signed release."""
+"""Run an allowlisted account action from a verified, private package copy."""
 
 from pathlib import Path
 
@@ -24,8 +24,14 @@ uid=int(os.environ["SUDO_UID"])
 os.environ.clear()
 os.environ["PATH"]="/usr/sbin:/usr/bin:/sbin:/bin"
 path,version,action=sys.argv[1:]
-if uid<1000 or uid==65534 or os.geteuid()!=0 or action not in ("set","remove"):
+if uid<1000 or uid==65534 or os.geteuid()!=0:
     raise SystemExit("Use your installed administrator account.")
+if action in ("set","remove"):
+    helper="oryon/pin_service.py"
+elif action in ("password","graphical","console"):
+    helper="oryon/accounts.py"
+else:
+    raise SystemExit("Unknown account action.")
 def read(p,limit):
     os.seteuid(uid)
     try:
@@ -49,17 +55,18 @@ with tempfile.TemporaryDirectory(dir="/run") as folder:
     with zipfile.ZipFile(app) as z:
         if z.read("version").decode()!=version:
             raise SystemExit("Release version mismatch.")
-        source=z.read("oryon/pin_service.py")
+        source=z.read(helper)
+        payload=z.read("oryon/assets/afterglow.png") if action=="graphical" else source
     scope={"__name__":"verified_service"}
-    exec(compile(source,"pin_service.py","exec"),scope)
-    scope["configure"](action,uid,source)
+    exec(compile(source,helper,"exec"),scope)
+    scope["configure"](action,uid,payload)
 """
 
 
 def command(action):
     pkg = package()
-    if not pkg or action not in ("set", "remove"):
-        raise ValueError("PIN setup requires an installed, signed desktop update.")
+    if not pkg or action not in ("set", "remove", "password", "graphical", "console"):
+        raise ValueError("Account setup requires an installed, signed desktop update.")
     return [
         "-k",
         "--",

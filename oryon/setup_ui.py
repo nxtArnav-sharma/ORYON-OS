@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import system
+from . import dualboot, system
 from .visual import memory, pix
 
 
@@ -92,7 +92,7 @@ class Assistant(QDialog):
         self.password = QLineEdit()
         self.repeat = QLineEdit()
         for field, hint in [
-            (self.password, "Password for user · 12–128 printable ASCII characters"),
+            (self.password, "Login password for user · four digits or a passphrase"),
             (self.repeat, "Confirm password"),
         ]:
             field.setEchoMode(QLineEdit.Password)
@@ -189,9 +189,9 @@ class Assistant(QDialog):
             self.start("scan")
         elif self.page == "Dual boot":
             pw = self.password.text()
-            if not (12 <= len(pw) <= 128 and pw.isascii() and pw.isprintable()):
+            if not dualboot.valid_password(pw):
                 self.detail.setText(
-                    "Use 12–128 printable ASCII characters for the account password."
+                    "Choose a nonempty password up to 128 UTF-8 bytes. Use printable text."
                 )
                 return
             if pw != self.repeat.text():
@@ -284,7 +284,7 @@ class Assistant(QDialog):
                 "Install alongside macOS",
                 description
                 + "\nOnly these two volumes will be written. APFS and OpenCore stay in place.",
-                "Sign in as user after restarting. Storage is unencrypted.",
+                "Sign in as user. Storage is unencrypted. Short passwords are easy to guess.",
                 "Back",
                 "Install ORYON",
                 "hard-drive",
