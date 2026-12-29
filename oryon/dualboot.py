@@ -115,6 +115,9 @@ def identity(d):
     return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()
 
 
+COLUMNS = "NAME,TYPE,TRAN,RO,RM,SIZE,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,MODEL,MAJ:MIN,PTTYPE,PARTTYPE,PARTUUID,START"
+
+
 def inspect():
     require(
         Path("/sys/firmware/efi").is_dir() and MEDIA.is_mount() and BASE.is_mount(),
@@ -125,7 +128,7 @@ def inspect():
             "/usr/bin/lsblk",
             "-bJ",
             "-o",
-            "NAME,TYPE,TRAN,RO,RM,SIZE,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,MODEL,MAJ:MIN,PTTYPE,PARTTYPE,PARTUUID,START",
+            COLUMNS,
         )
     )["blockdevices"]
     d, old, boot, root = plan(tree)
@@ -206,9 +209,12 @@ def install_app(source, app, expected):
 
 def boot_menu(uid):
     require(re.fullmatch(GUID, uid, re.IGNORECASE), "Invalid ORYONROOT identifier.")
-    text = f"search --no-floppy --fs-uuid --set=root {uid}\nset timeout=6\n"
+    text = f"search --no-floppy --fs-uuid --set=root {uid}\nset default=0\nset timeout_style=hidden\nset timeout=2\n"
     for title, options in (
-        ("Installed system", "quiet"),
+        (
+            "Installed system",
+            "quiet loglevel=3 systemd.show_status=error rd.systemd.show_status=error",
+        ),
         ("OpenCore compatibility", "quiet efi=noruntime"),
         ("Basic graphics", "nomodeset"),
         ("OpenCore compatibility + basic graphics", "nomodeset efi=noruntime"),
@@ -219,6 +225,180 @@ def boot_menu(uid):
             " initrd /initrd.img\n}\n"
         )
     return text
+
+
+MENU_PATHS = ("boot/grub/grub.cfg", "EFI/debian/grub.cfg", "EFI/boot/grub.cfg")
+
+
+def installed_boot(tree, cmdline, root_device):
+    """Reuse installer checks, allowing only the current root to be mounted."""
+    import copy
+
+    snapshot = copy.deepcopy(tree)
+    roots = [
+        p
+        for disk in snapshot
+        for p in disk.get("children", [])
+        if p.get("label") == "ORYONROOT"
+    ]
+    require(len(roots) == 1, "Expected one ORYONROOT.")
+    root = roots[0]
+    require(
+        root["mountpoints"] == ["/"]
+        and root["maj:min"] == root_device
+        and "root=UUID=" + root["uuid"] in cmdline.split(),
+        "Boot into the installed ORYON desktop first.",
+    )
+    root["mountpoints"] = [None]
+    _, _, boot, verified = plan(snapshot)
+    require(root == verified, "Unexpected system volume.")
+    return boot, root["uuid"]
+
+
+def quiet_menu(original, uid, cmdline):
+    require(re.fullmatch(GUID, uid), "Invalid root ID.")
+    # P3 had just two options. Allow its documented EFI workaround including
+    # the extra space inserted by the field repair. Never remove that option.
+    installed = "menuentry 'ORYON OS   |   Installed system' {"
+    basic = "menuentry 'ORYON OS   |   Basic graphics' {"
+    prefix = f"search --no-floppy --fs-uuid --set=root {uid}\n"
+    old = f"{prefix}set timeout=5\n"
+    for title, option in [(installed, "quiet"), (basic, "nomodeset")]:
+        old += f"{title}\n linux /vmlinuz root=UUID={uid} ro {option} noresume systemd.gpt_auto=0\n initrd /initrd.img\n}}\n"
+    previous = (
+        boot_menu(uid)
+        .replace(
+            "set default=0\nset timeout_style=hidden\nset timeout=2", "set timeout=6"
+        )
+        .replace(
+            "quiet loglevel=3 systemd.show_status=error rd.systemd.show_status=error",
+            "quiet",
+        )
+    )
+    valid = [old, previous, boot_menu(uid)] + [
+        old.replace(" noresume", space + "efi=noruntime noresume")
+        for space in (" ", "  ")
+    ]
+    require(original in valid, "Unrecognized or customized menu. Left unchanged.")
+    compatibility = (
+        "efi=noruntime" in cmdline.split()
+        or "efi=noruntime" in original.split("initrd", 1)[0]
+    )
+    updated = boot_menu(uid)
+    if compatibility:
+        updated = updated.replace(
+            "quiet loglevel", "quiet efi=noruntime loglevel", 1
+        ).replace("nomodeset noresume", "nomodeset efi=noruntime noresume")
+    return updated
+
+
+def menu_files(folder):
+    require(
+        (folder / ".disk/info").read_bytes() == b"ORYON OS P3\n"
+        and not (folder / "EFI/OC").exists()
+        and not (folder / "EFI/APPLE").exists(),
+        "Expected a dedicated ORYON boot volume.",
+    )
+    return [folder / name for name in MENU_PATHS]
+
+
+def menu_update(folder, uid, cmdline, restore, apply=False):
+    paths = menu_files(folder)
+    copies = [p.with_suffix(".cfg.oryon-original") for p in paths]
+    require(
+        all(p.is_file() and p.stat().st_size < 8192 for p in paths)
+        and all(
+            not p.exists() or (p.is_file() and p.stat().st_size < 8192) for p in copies
+        ),
+        "Unexpected boot menu files.",
+    )
+    old = paths[0].read_bytes()
+    require(
+        len(old) < 8192 and all(p.read_bytes() == old for p in paths),
+        "Boot menu copies do not match.",
+    )
+    if restore:
+        new = copies[0].read_bytes()
+        require(
+            all(p.read_bytes() == new for p in copies)
+            and old
+            in (
+                quiet_menu(new.decode(), uid, "").encode(),
+                quiet_menu(new.decode(), uid, "efi=noruntime").encode(),
+            ),
+            "Menu was customized after setup. Restore stopped.",
+        )
+    else:
+        new = quiet_menu(old.decode(), uid, cmdline).encode()
+        require(
+            all(not p.exists() or p.read_bytes() == old for p in copies),
+            "A different backup already exists.",
+        )
+    require(new != old, "Menu already set.")
+    if not apply:
+        return old, new
+    if not restore:
+        for p in copies:
+            if not p.exists():
+                with p.open("xb") as f:
+                    f.write(old)
+                    f.flush()
+                    os.fsync(f.fileno())
+            require(p.read_bytes() == old, "Backup failed.")
+
+    def replace(path, data):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            temp = Path(f.name)
+            try:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+                f.close()
+                require(temp.read_bytes() == data, "Staging failed.")
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    changed = []
+    try:
+        for path in paths:
+            replace(path, new)
+            changed.append(path)
+            require(path.read_bytes() == new, "Menu verification failed.")
+    except BaseException:
+        for path in reversed(changed):
+            replace(path, old)
+        raise
+    return old, new
+
+
+def adjust_startup(restore):
+    def target():
+        tree = json.loads(run("/usr/bin/lsblk", "-bJ", "-o", COLUMNS))["blockdevices"]
+        cmdline = Path("/proc/cmdline").read_text()
+        device = os.stat("/").st_dev
+        boot, uid = installed_boot(
+            tree, cmdline, f"{os.major(device)}:{os.minor(device)}"
+        )
+        return boot, uid, cmdline
+
+    boot, uid, cmdline = target()
+    with mounted(boot) as folder:
+        before, after = menu_update(folder, uid, cmdline, restore)
+    print(
+        "ORYONBOOT", boot["name"], "·", "Restore menu" if restore else "Quiet startup"
+    )
+    print(after.decode())
+    require(input("Type ORYONBOOT to save this menu: ") == "ORYONBOOT", "Cancelled.")
+    require(target() == (boot, uid, cmdline), "Disk changed. Cancelled.")
+    with mounted(boot, write=True) as folder:
+        require(
+            menu_update(folder, uid, cmdline, restore) == (before, after),
+            "Menu changed. Cancelled.",
+        )
+        menu_update(folder, uid, cmdline, restore, apply=True)
+        os.sync()
+    print("Boot menu saved. Press Esc as ORYON starts for recovery options.")
 
 
 def valid_password(password):
@@ -286,7 +466,7 @@ def deploy(key, password):
             )
         print("Verifying boot files on the separate ORYONBOOT volume", flush=True)
         cfg = boot_menu(uid)
-        for name in ("boot/grub/grub.cfg", "EFI/debian/grub.cfg", "EFI/boot/grub.cfg"):
+        for name in MENU_PATHS:
             path = b / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(cfg)

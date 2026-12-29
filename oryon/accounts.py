@@ -1,6 +1,10 @@
 """Signed local account actions. Executed by pin.BOOTSTRAP in isolated Python."""
 
+import hashlib
+import tempfile
 import getpass
+import json
+import re
 import os
 import subprocess
 import sys
@@ -14,8 +18,11 @@ CONFIG = """[terminal]
 vt = 7
 switch = true
 
+[general]
+source_profile = false
+
 [default_session]
-command = "/usr/bin/env WLR_RENDERER=pixman /usr/bin/cage -s -- /usr/bin/gtkgreet -s /etc/greetd/oryon.css -c /etc/greetd/oryon-session"
+command = "/usr/bin/env WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland /usr/bin/cage -s -- /usr/bin/python3 -I /etc/greetd/oryon-greeter.py"
 user = "_greetd"
 """
 SERVICE = """[Service]
@@ -24,6 +31,7 @@ ExecStart=/usr/sbin/greetd --config /etc/greetd/oryon.toml
 """
 SESSION = """#!/bin/sh
 set -eu
+export ORYON_RETURN=1
 if [ -x /opt/oryon/console-session ]; then
     exec /opt/oryon/console-session
 fi
@@ -32,38 +40,42 @@ export WLR_RENDERER=pixman QT_QPA_PLATFORM=wayland QTWEBENGINE_CHROMIUM_FLAGS=--
 export XDG_SESSION_TYPE=wayland
 exec /usr/bin/labwc
 """
-CSS = """
-window {
-    background-color: #161a30;
-    background-image: url("file:///etc/greetd/oryon-wallpaper.png");
-    background-position: center;
-    background-size: cover;
-}
-box#body {
-    padding: 36px;
-    background-color: #20212a;
-    border: 1px solid #41424e;
-    border-radius: 20px;
-    font-family: Inter, sans-serif;
-    font-size: 16px;
-}
-box#body label { color: #f7f8fc; }
-box#body entry {
-    color: #f7f8fc;
-    background: #161720;
-    border: 1px solid #505367;
-    border-radius: 10px;
-    padding: 9px 14px;
-}
-box#body entry:focus { border-color: #9a9bff; }
-box#body button {
-    background: #6663d9;
-    border: none;
-    color: white;
-    border-radius: 9px;
-    padding: 8px 14px;
-}
+POLICY = Path("/etc/polkit-1/rules.d/49-oryon-local-power.rules")
+RULE = """polkit.addRule(function(action, subject) {
+    if (subject.local && subject.active && subject.isInGroup("sudo") &&
+        (action.id == "org.freedesktop.login1.power-off" ||
+         action.id == "org.freedesktop.login1.reboot")) {
+        return polkit.Result.YES;
+    }
+});
 """
+
+
+def power_policy(enable):
+    if enable:
+        if POLICY.exists() and not POLICY.is_symlink() and POLICY.read_text() == RULE:
+            print("Local power controls are already enabled.")
+            return
+        if (
+            not Path("/usr/lib/polkit-1/polkitd").is_file()
+            and not Path("/usr/libexec/polkitd").is_file()
+        ):
+            run("/usr/bin/apt-get", "update")
+            run(
+                "/usr/bin/apt-get",
+                "--no-remove",
+                "--no-install-recommends",
+                "install",
+                "polkitd",
+            )
+        with POLICY.open("x") as out:
+            out.write(RULE)
+            os.fchmod(out.fileno(), 0o644)
+    elif not POLICY.is_symlink() and POLICY.read_text() == RULE:
+        POLICY.unlink()
+    else:
+        raise ValueError("Custom power configuration detected. No changes made.")
+    print("Local power policy updated.")
 
 
 def run(*args, **kwargs):
@@ -116,12 +128,20 @@ def require_installation():
         raise ValueError("This action requires an installed ORYON Debian 13 desktop.")
 
 
-def files(wallpaper):
+def files(payload):
+    wallpaper, program, account = payload
+    flags = " ".join(
+        f"{key}=1"
+        for key in ("ORYON_MUTE", "ORYON_SKIP_INTRO")
+        if os.environ.get(key) == "1"
+    )
+    config = CONFIG.replace("env WLR", f"env {flags} WLR") if flags else CONFIG
     return [
         (BASE / "oryon-wallpaper.png", wallpaper, 0o644),
-        (BASE / "oryon.css", CSS.encode(), 0o644),
+        (BASE / "oryon-greeter.py", program, 0o644),
+        (BASE / "oryon-account.json", account, 0o644),
         (BASE / "oryon-session", SESSION.encode(), 0o755),
-        (BASE / "oryon.toml", CONFIG.encode(), 0o644),
+        (BASE / "oryon.toml", config.encode(), 0o644),
         (OVERRIDE, SERVICE.encode(), 0o644),
     ]
 
@@ -133,15 +153,43 @@ def disable():
     if OVERRIDE.read_bytes() != SERVICE.encode():
         raise ValueError("Custom login configuration detected. No changes made.")
     run("/usr/bin/systemctl", "disable", UNIT)
-    for path, _, _ in reversed(files(b"")):
+    for path, _, _ in reversed(files((b"", b"", b""))):
         path.unlink(missing_ok=True)
+    (BASE / "oryon.css").unlink(missing_ok=True)
     if not any(OVERRIDE.parent.iterdir()):
         OVERRIDE.parent.rmdir()
     run("/usr/bin/systemctl", "daemon-reload")
     print("Text login will resume at the next boot. Debian packages were retained.")
 
 
-def enable(wallpaper):
+STARTUP = Path("/opt/oryon/session")
+P3_SHA = "2a4e72e356c68c410c8aca43fb9777f3890259e6f209b8fbf5e2a1f5bdc27e2c"
+
+
+def prepare_intro():
+    # Only the stock P3 launcher predates the return-from-login guard.
+    content = STARTUP.read_bytes()
+    if b"ORYON_RETURN" in content:
+        return
+    if STARTUP.is_symlink() or hashlib.sha256(content).hexdigest() != P3_SHA:
+        raise ValueError("Unrecognized startup script. Keep text login enabled.")
+    updated = content.replace(
+        b"if [ ! -f", b'if [ -z "${ORYON_RETURN:-}" ] && [ ! -f', 1
+    )
+    with tempfile.NamedTemporaryFile(dir=STARTUP.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(updated)
+            os.fchmod(out.fileno(), 0o755)
+            out.flush()
+            os.fsync(out.fileno())
+            out.close()
+            temp.replace(STARTUP)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def enable(payload):
     import pwd
 
     manager_paths = [
@@ -152,7 +200,7 @@ def enable(wallpaper):
     ]
     if any(os.path.lexists(path) for path in manager_paths):
         raise ValueError("Another login manager or configuration is present.")
-    if any(os.path.lexists(path) for path, _, _ in files(wallpaper)):
+    if any(os.path.lexists(path) for path, _, _ in files(payload)):
         raise ValueError("Existing ORYON login files detected.")
     if (
         subprocess.check_output(
@@ -171,26 +219,35 @@ def enable(wallpaper):
     try:
         # The Debian 13 greetd package enables display-manager.service on install.
         # Its default configuration remains intact. Activate only at next boot.
-        run(
-            "/usr/bin/apt-get",
-            "--no-remove",
-            "--no-install-recommends",
-            "install",
-            "cage",
-            "gtkgreet",
-            "greetd",
-        )
+        mask = Path("/run/systemd/system/greetd.service")
+        if os.path.lexists(mask) or os.path.lexists(
+            "/etc/systemd/system/greetd.service"
+        ):
+            raise ValueError("A local login service override is present.")
+        run("/usr/bin/systemctl", "mask", "--runtime", UNIT)
+        try:
+            run(
+                "/usr/bin/apt-get",
+                "--no-remove",
+                "--no-install-recommends",
+                "install",
+                "cage",
+                "greetd",
+            )
+        finally:
+            run("/usr/bin/systemctl", "unmask", "--runtime", UNIT)
         if (
             any(
                 not os.access(path, os.X_OK)
-                for path in ("/usr/bin/cage", "/usr/bin/gtkgreet", "/usr/sbin/greetd")
+                for path in ("/usr/bin/cage", "/usr/bin/python3", "/usr/sbin/greetd")
             )
             or not pwd.getpwnam("_greetd").pw_uid
         ):
             raise ValueError("Missing Debian login components.")
+        prepare_intro()
         OVERRIDE.parent.mkdir()
         OVERRIDE.parent.chmod(0o755)
-        for path, data, mode in files(wallpaper):
+        for path, data, mode in files(payload):
             with path.open("xb") as out:
                 created.append(path)
                 out.write(data)
@@ -212,23 +269,50 @@ def enable(wallpaper):
 
 
 def configure(action, uid, payload):
-    if os.geteuid() != 0 or not sys.stdin.isatty():
+    if os.geteuid() != 0 or (action != "custom" and not sys.stdin.isatty()):
         raise SystemExit("Authorize this action in a local terminal.")
     os.environ.update(HOME="/root", TERM="xterm-256color", LANG="C.UTF-8")
     os.umask(0o022)
     try:
         require_installation()
         name = local_user(uid)
-        if action == "password":
+        if action == "custom":
+            print("ORYON-READY", flush=True)
+            line = sys.stdin.buffer.readline(130)
+            if not line.endswith(b"\n"):
+                raise ValueError("Incomplete request.")
+            value = line[:-1].decode()
+            if not value.isprintable() or not 1 <= len(value.encode()) <= 128:
+                raise ValueError("Invalid input.")
+            run(
+                "/usr/sbin/chpasswd",
+                "-c",
+                "YESCRYPT",
+                input=name.encode() + b":" + line,
+            )
+            return
+        if action in ("quietboot", "restoreboot"):
+            scope = {"__name__": "verified_menu"}
+            exec(compile(payload, "oryon/dualboot.py", "exec"), scope)
+            scope["adjust_startup"](action == "restoreboot")
+        elif action in ("powerpolicy", "restorepolicy"):
+            power_policy(action == "powerpolicy")
+        elif action == "password":
             password(name)
         elif action == "graphical":
-            enable(payload)
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name):
+                raise ValueError("Unrecognized local account.")
+            label = os.environ.get("ORYON_DISPLAY", name)
+            if not label.isprintable() or not 1 <= len(label) <= 24:
+                label = name
+            enable((*payload, json.dumps([name, label]).encode()))
         elif action == "console":
             disable()
         else:
             raise ValueError("Unknown account action.")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print("Account setup stopped.", error, file=sys.stderr)
-        input("Press Enter to close.")
+        if action != "custom":
+            input("Press Enter to close.")
         raise SystemExit(1)
     input("Press Enter to close.")

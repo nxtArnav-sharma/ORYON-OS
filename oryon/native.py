@@ -97,9 +97,15 @@ def _watch(parent, callback, decoder, *args):
     pending = bytearray()
 
     def failed(*_):
+        # Qt may emit finished while tearing down the owning window.
+        from shiboken6 import isValid
+
+        if not isValid(proc) or not isValid(parent):
+            return
         if not proc.property("oryonFinished"):
             stop(proc)
             callback(None)
+            return
         if proc.state() == QProcess.NotRunning:
             proc.deleteLater()
 

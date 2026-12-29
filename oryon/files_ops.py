@@ -239,6 +239,22 @@ def toggle_volume(volume):
     return devices()
 
 
+def _mount_id(path):
+    if not hasattr(os, "O_PATH"):
+        return None
+    try:
+        fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+        try:
+            for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+                if line.startswith("mnt_id:"):
+                    return int(line.split(":")[1])
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def inventory(path):
     """Measure logical size without following links or crossing filesystems."""
     from . import native
@@ -247,13 +263,18 @@ def inventory(path):
     if result is not None:
         return result
     dev = path.lstat().st_dev
+    mount = _mount_id(path)
     pending = [path]
     files = size = skipped = visited = 0
     while pending:
         current = pending.pop()
         visited += 1
         meta = current.lstat()
-        if meta.st_dev != dev:
+        if meta.st_dev != dev and not (
+            stat.S_ISREG(meta.st_mode)
+            and mount is not None
+            and _mount_id(current) == mount
+        ):
             skipped += 1
         elif stat.S_ISREG(meta.st_mode):
             files += 1

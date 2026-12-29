@@ -44,6 +44,19 @@ class DualBootTests(unittest.TestCase):
             "children": self.parts,
         }
 
+    def test_installed_root_only(self):
+        from oryon.dualboot import installed_boot
+
+        self.parts[3].update({"mountpoints": ["/"], "maj:min": "8:4"})
+        uid = self.parts[3]["uuid"]
+        args = ([self.disk], "root=UUID=" + uid)
+        self.assertEqual(installed_boot(*args, "8:4"), (self.parts[2], uid))
+        with self.assertRaises(ValueError):
+            installed_boot(*args, "8:1")
+        self.parts[0]["mountpoints"] = ["/boot"]
+        with self.assertRaises(ValueError):
+            installed_boot(*args, "8:4")
+
     def test_exact_pair(self):
         self.assertEqual(
             plan([self.disk])[1:], (self.parts[0], self.parts[2], self.parts[3])

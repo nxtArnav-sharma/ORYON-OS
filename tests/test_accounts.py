@@ -98,7 +98,7 @@ class AccountTests(unittest.TestCase):
         command = config["default_session"]["command"]
         # greetd adds 'exec ' in front of the configured command.
         self.assertTrue(command.startswith("/usr/bin/env "))
-        for part in ("cage -s", "/usr/bin/gtkgreet", "-c /etc/greetd/oryon-session"):
+        for part in ("cage -s", "/usr/bin/python3 -I", "/etc/greetd/oryon-greeter.py"):
             self.assertIn(part, command)
         self.assertIn("/opt/oryon/console-session", accounts.SESSION)
         self.assertIn("exec /usr/bin/labwc", accounts.SESSION)
@@ -129,6 +129,8 @@ class GreeterTests(unittest.TestCase):
         self.enterContext(
             patch.object(accounts, "DISPLAY", base / "display-manager.service")
         )
+        self.enterContext(patch.object(accounts, "STARTUP", base / "session"))
+        accounts.STARTUP.write_bytes(b"ORYON_RETURN")
         self.run = self.enterContext(patch.object(accounts, "run"))
         self.enterContext(
             patch.object(accounts.subprocess, "run", return_value=Mock(returncode=3))
@@ -145,7 +147,7 @@ class GreeterTests(unittest.TestCase):
     def test_existing_manager_left_untouched(self):
         accounts.DISPLAY.write_text("existing manager")
         with self.assertRaises(ValueError):
-            accounts.enable(b"image")
+            accounts.enable((b"image", b"program", b"account"))
         self.run.assert_not_called()
         self.assertEqual(accounts.DISPLAY.read_text(), "existing manager")
 
@@ -161,8 +163,8 @@ class GreeterTests(unittest.TestCase):
             patch.object(os.path, "lexists", return_value=False),
             self.assertRaisesRegex(ValueError, "could not be enabled"),
         ):
-            accounts.enable(b"image")
-        for path, _, _ in accounts.files(b""):
+            accounts.enable((b"image", b"program", b"account"))
+        for path, _, _ in accounts.files((b"", b"", b"")):
             self.assertFalse(path.exists())
 
     @unittest.skipIf(os.name == "nt", "Linux symlinks")
@@ -175,11 +177,11 @@ class GreeterTests(unittest.TestCase):
 
         self.run.side_effect = systemctl
         with patch.object(os.path, "lexists", return_value=False):
-            accounts.enable(b"image")
-        for path, data, _ in accounts.files(b"image"):
+            accounts.enable((b"image", b"program", b"account"))
+        for path, data, _ in accounts.files((b"image", b"program", b"account")):
             self.assertEqual(path.read_bytes(), data)
         accounts.disable()
-        for path, _, _ in accounts.files(b""):
+        for path, _, _ in accounts.files((b"", b"", b"")):
             self.assertFalse(path.exists())
         self.assertIn(
             call("/usr/bin/systemctl", "enable", "greetd.service"),

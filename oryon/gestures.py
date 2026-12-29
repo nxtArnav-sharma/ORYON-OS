@@ -144,7 +144,10 @@ class Gestures(QObject):
                 getattr(d, "files_window", None),
             ):
                 if panel and panel.isVisible():
-                    panel.showMinimized()
+                    if panel is getattr(d, "_settings", None):
+                        panel.minimize_panel()
+                    else:
+                        panel.showMinimized()
             d.raise_()
         elif action in ("Next workspace", "Previous workspace"):
             workspace(d, "Right" if action.startswith("Next") else "Left")

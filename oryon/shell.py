@@ -256,7 +256,11 @@ class Shell(QWidget):
                 "System Settings",
                 "#a4b3cf",
                 "#465372",
-                lambda: self.navigate("System"),
+                lambda: self.open_settings(
+                    self._settings.view
+                    if getattr(self._settings, "parked", False)
+                    else "System"
+                ),
             ),
             (
                 "circle-arrow-up",
@@ -438,7 +442,9 @@ class Shell(QWidget):
             QEvent.Hide,
         ):
             tile = self.tiles["settings"]
-            tile.setProperty("active", e.type() == QEvent.Show)
+            tile.setProperty(
+                "active", e.type() == QEvent.Show or getattr(w, "parked", False)
+            )
             tile.update()
         if (
             w is self.window

@@ -72,9 +72,25 @@ pub fn stream() -> Result<()> {
 }
 
 /// Logical sizes only. Do not descend into links or other mounted filesystems.
+// On overlayfs, regular files may expose the backing device while the
+// directory reports the overlay. Resolve only mismatches by mount ID.
+fn mount_id(path: &Path) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+    info.lines()
+        .find_map(|l| l.strip_prefix("mnt_id:")?.trim().parse().ok())
+}
+
 pub fn inventory(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let dev = path.symlink_metadata()?.dev();
+    let mount = mount_id(path);
     let (mut count, mut bytes, mut skipped) = (0u64, 0u64, 0u64);
     let mut pending = vec![path.to_owned()];
     let mut visited = 0;
@@ -84,7 +100,7 @@ pub fn inventory(path: &Path) -> Result<String> {
             return Err("Too many entries".into());
         }
         let meta = p.symlink_metadata()?;
-        if meta.dev() != dev {
+        if meta.dev() != dev && !(meta.is_file() && mount.is_some() && mount_id(&p) == mount) {
             skipped += 1;
         } else if meta.is_file() {
             count += 1;

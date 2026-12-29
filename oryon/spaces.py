@@ -140,7 +140,7 @@ def overview(d):
 
     add("Server Manager", "server", ["manager", 0], d.window)
     settings = getattr(d, "_settings", None)
-    if settings and settings.isVisible():
+    if settings and (settings.isVisible() or getattr(settings, "parked", False)):
         add("System Settings", "settings", ["settings", 0], settings)
     monitor = getattr(d, "monitor_window", None)
     if monitor and monitor.isVisible():

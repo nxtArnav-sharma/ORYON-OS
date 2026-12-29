@@ -86,6 +86,8 @@ class Job(QThread):
             self.done.emit(self.fn(), "")
         except Exception as exc:
             self.done.emit(None, str(exc) or type(exc).__name__)
+        finally:
+            self.fn = None
 
 
 class Window(ManagerTools, Shell):
@@ -1275,6 +1277,7 @@ def run(settings_only=False):
         return app.exec()
     w = Window()
     if os.getenv("ORYON_SHELL") == "1":
+        app.setQuitOnLastWindowClosed(False)
         from . import hotkeys, lockscreen, laptop, recovery
 
         hotkeys.activate(w)

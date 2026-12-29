@@ -133,6 +133,21 @@ class DesktopTests(unittest.TestCase):
         ):
             self.assertIsNone(updates.release())
 
+    def test_buildtools_checks_staging_space_before_download(self):
+        core.create("LowSpace", "Spigot", "1.21.4", 26200, 2048)
+        with (
+            patch.object(shutil, "which", return_value="/usr/bin/tool"),
+            patch.object(
+                shutil,
+                "disk_usage",
+                return_value=shutil._ntuple_diskusage(2**31, 0, 2**31),
+            ),
+            patch.object(network, "download") as download,
+            self.assertRaisesRegex(ValueError, "3 GiB"),
+        ):
+            network.install("LowSpace")
+        download.assert_not_called()
+
     def test_installers(self):
         def build(args, **opts):
             cwd = opts["cwd"]
@@ -154,6 +169,11 @@ class DesktopTests(unittest.TestCase):
             ),
             patch.object(shutil, "which", return_value="/usr/bin/java"),
             patch.object(subprocess, "run", side_effect=build),
+            patch.object(
+                shutil,
+                "disk_usage",
+                return_value=shutil._ntuple_diskusage(8 * 1024**3, 0, 8 * 1024**3),
+            ),
         ):
             for i, kind in enumerate(["Quilt", "Spigot", "CraftBukkit"]):
                 core.create(kind, kind, "1.21.4", 26000 + i, 2048)

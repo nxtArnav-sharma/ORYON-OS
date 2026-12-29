@@ -20,19 +20,27 @@ def administrator():
 
 
 ACTIONS = {
-    "password": (
-        "Set custom password",
-        "This changes your full login and administrator password. Four digits are "
-        "allowed but easy to guess, including over remote connections. Use a unique "
-        "passphrase instead if possible.\n\n"
-        "Your old password may still be needed for your keyring. Reset your screen PIN "
-        "afterwards. Confirm your current password in Terminal and enter the new one twice.",
+    "quietboot": (
+        "Quiet startup",
+        "Review a new boot menu for the separate ORYONBOOT partition? This saves the original menu and keeps the EFI compatibility option. Press Esc during the two-second countdown to see recovery options. Confirm in Terminal to write changes.",
+    ),
+    "restoreboot": (
+        "Restore menu",
+        "Review and restore the ORYONBOOT menu saved before enabling quiet startup? Confirm in Terminal to write changes.",
+    ),
+    "powerpolicy": (
+        "Allow power controls",
+        "Allow active local administrators to restart and shut down without another password? This applies to all software in their session. Other users and shutdown inhibitors still require review. Debian may install polkitd.",
+    ),
+    "restorepolicy": (
+        "Restore defaults",
+        "Remove ORYON’s local power rule?",
     ),
     "graphical": (
         "Enable graphical login",
-        "Install Debian’s greetd, Cage and GTK greeter for all users? An internet "
+        "Install ORYON’s preview sign-in screen with Debian’s greetd and Cage for this account? Other accounts can still use the console. Display name, mute and animation preferences are copied at setup. An internet "
         "connection is required. Check the package list in Terminal.\n\n"
-        "At the next boot, enter your username and account password. Press Ctrl+Alt+F2 "
+        "At the next boot, check the account and enter your password. Press Ctrl+Alt+F2 "
         "for the recovery console. To undo in that console run "
         "sudo systemctl disable greetd.service and restart.",
     ),
@@ -67,7 +75,20 @@ def request(panel, action):
         panel.spawn("foot", "--title", title, "/usr/bin/sudo", "-k", "-i")
         return
     try:
-        panel.admin(title, pin.command(action))
+        args = pin.command(action)
+        if action == "graphical":
+            from .appearance import display_name
+
+            from . import updates
+
+            args.extend(
+                [
+                    display_name(),
+                    str(int(updates.flag("mute"))),
+                    str(int(updates.flag("skip-intro"))),
+                ]
+            )
+        panel.admin(title, args)
     except ValueError as error:
         QMessageBox.warning(panel, title, str(error))
 
@@ -79,22 +100,21 @@ def settings(panel, card, btn):
     owner = administrator()
     installed = Path("/opt/oryon/installed.pyz").is_file()
     signed = owner and installed and pin.package()
-    controls = [
-        btn(
-            "Change password…",
-            lambda: panel.spawn(
-                "foot", "--hold", "--title", "Change password", "/usr/bin/passwd"
-            ),
-        )
-    ]
+    from . import password_ui
+
+    controls = [btn("Change password…", lambda: password_ui.password_dialog(panel))]
     if signed:
-        controls.append(button("password"))
+        controls.append(
+            btn(
+                "Set custom password…", lambda: password_ui.password_dialog(panel, True)
+            )
+        )
     card(
         "Login password",
         "Set custom password accepts four digits or a passphrase. A short password "
         "also weakens administrator access. Use Change password for Debian’s normal checks."
         if signed
-        else "Enter your current password in Terminal, then type the new password twice.",
+        else "Enter your current password and type your new password twice.",
         *controls,
     )
     if owner:
@@ -105,14 +125,27 @@ def settings(panel, card, btn):
             button("admin"),
         )
     if signed:
+        card(
+            "Restart and shut down",
+            "An active local administrator can authorize everyday power actions for this device. No unrestricted access is granted to the desktop.",
+            button("powerpolicy"),
+            button("restorepolicy"),
+        )
+        if Path("/dev/disk/by-label/ORYONBOOT").exists():
+            card(
+                "Boot menu",
+                "Choose Installed system automatically. Press Esc as ORYON starts to show the menu. Firmware warnings may still appear.",
+                button("quietboot"),
+                button("restoreboot"),
+            )
         configured = accounts.OVERRIDE.is_file()
         card(
-            "Startup login",
+            "Startup login · Preview",
             "Graphical login is configured for next boot. Sign in with your account password."
             if configured and accounts.DISPLAY.is_symlink()
             else "Graphical login was disabled. Remove its settings before enabling it again."
             if configured
-            else "Use a graphical password prompt before your desktop opens. "
-            "Your existing text login remains available on Ctrl+Alt+F1.",
+            else "Play the startup movie and chime before a full-screen password prompt. The sign-in screen shows the display name saved at setup. "
+            "Keep text login during troubleshooting. Ctrl+Alt+F2 opens the recovery console.",
             button("console" if configured else "graphical"),
         )

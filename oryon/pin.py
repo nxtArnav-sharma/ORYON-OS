@@ -23,12 +23,16 @@ os.umask(0o077)
 uid=int(os.environ["SUDO_UID"])
 os.environ.clear()
 os.environ["PATH"]="/usr/sbin:/usr/bin:/sbin:/bin"
-path,version,action=sys.argv[1:]
+path,version,action=sys.argv[1:4]
+if action=="graphical" and len(sys.argv)==7:
+    os.environ["ORYON_DISPLAY"]=sys.argv[4]
+    os.environ["ORYON_MUTE"]="1" if sys.argv[5]=="1" else "0"
+    os.environ["ORYON_SKIP_INTRO"]="1" if sys.argv[6]=="1" else "0"
 if uid<1000 or uid==65534 or os.geteuid()!=0:
     raise SystemExit("Use your installed administrator account.")
 if action in ("set","remove"):
     helper="oryon/pin_service.py"
-elif action in ("password","graphical","console"):
+elif action in ("password","custom","graphical","console","powerpolicy","restorepolicy","quietboot","restoreboot"):
     helper="oryon/accounts.py"
 else:
     raise SystemExit("Unknown account action.")
@@ -56,7 +60,9 @@ with tempfile.TemporaryDirectory(dir="/run") as folder:
         if z.read("version").decode()!=version:
             raise SystemExit("Release version mismatch.")
         source=z.read(helper)
-        payload=z.read("oryon/assets/afterglow.png") if action=="graphical" else source
+        payload=(z.read("oryon/assets/afterglow.png"),z.read("oryon/greeter.py")) if action=="graphical" else source
+        if action in ("quietboot","restoreboot"):
+            payload=z.read("oryon/dualboot.py")
     scope={"__name__":"verified_service"}
     exec(compile(source,helper,"exec"),scope)
     scope["configure"](action,uid,payload)
@@ -65,7 +71,18 @@ with tempfile.TemporaryDirectory(dir="/run") as folder:
 
 def command(action):
     pkg = package()
-    if not pkg or action not in ("set", "remove", "password", "graphical", "console"):
+    if not pkg or action not in (
+        "set",
+        "remove",
+        "password",
+        "custom",
+        "graphical",
+        "console",
+        "powerpolicy",
+        "restorepolicy",
+        "quietboot",
+        "restoreboot",
+    ):
         raise ValueError("Account setup requires an installed, signed desktop update.")
     return [
         "-k",

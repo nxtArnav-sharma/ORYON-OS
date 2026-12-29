@@ -1,6 +1,6 @@
 [package]
 name = "oryon-engine"
-version = "0.8.4"
+version = "0.8.5"
 edition = "2021"
 publish = false
 rust-version = "1.87"

@@ -27,7 +27,7 @@ SECTIONS = {
     "System": (
         "General",
         "#78869e",
-        "system about time date password user account setup profile name avatar pin lock idle login startup graphical administrator terminal sudo",
+        "system about time date password user account setup profile name avatar pin lock idle login startup graphical administrator terminal sudo restart reboot shutdown shut down power permissions boot menu quiet",
     ),
     "Network": ("Network", "#2083e8", "wifi wi-fi ethernet internet bluetooth"),
     "Sound": ("Sound", "#dd5864", "volume audio startup chime mute"),
@@ -104,7 +104,7 @@ class TitleBar(QWidget):
         self.setFixedHeight(37)
         for caption, color, action in (
             ("Close", "#ff6059", panel.close),
-            ("Minimize", "#ffbf44", panel.showMinimized),
+            ("Minimize", "#ffbf44", panel.minimize_panel),
             ("Zoom", "#29ca50", self.zoom),
         ):
             dot = btn("", action)
@@ -268,6 +268,7 @@ class SettingsWindow(ControlCenter, QWidget):
         self.scroll.setWidgetResizable(True)
         body.addWidget(self.scroll, 1)
         QShortcut("Ctrl+F", self, activated=self.query.setFocus)
+        QShortcut("Ctrl+M", self, activated=self.minimize_panel)
         QShortcut("Ctrl+W", self, activated=self.close)
         QShortcut("Ctrl+PgDown", self, activated=lambda: self.step(1))
         QShortcut("Ctrl+PgUp", self, activated=lambda: self.step(-1))
@@ -292,11 +293,22 @@ class SettingsWindow(ControlCenter, QWidget):
                 self.open_section(key)
                 return
 
+    def minimize_panel(self):
+        # labwc can minimize the fullscreen parent alongside a transient.
+        # Keep the desktop mapped and the live page intact for Dock restore.
+        if self.desktop is None:
+            self.showMinimized()
+        else:
+            self.parked = True
+            self.hide()
+
     def open_section(self, key):
+        resume = getattr(self, "parked", False) and self.view == key
+        self.parked = False
         if not self.layout():
             self.build_ui()
         self.query.clear()
-        if not self.job or not self.view:
+        if not resume and (not self.job or not self.view):
             self.showpage(key)
         if self.isMinimized():
             self.showNormal()
@@ -345,6 +357,7 @@ class SettingsWindow(ControlCenter, QWidget):
         )
 
     def closeEvent(self, event):
+        self.parked = False
         if self.busy_action() and not self.desktop:
             event.ignore()
         else:

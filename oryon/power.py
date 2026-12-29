@@ -108,13 +108,14 @@ def _execute(action, expected, admin):
 
 def request(action, expected):
     command(action)
-    if not expected:
-        try:
-            allowed = login("CanReboot" if action == "reboot" else "CanPowerOff")
-        except (OSError, subprocess.SubprocessError, ValueError):
-            allowed = "unknown"
-        if allowed == "yes":
-            return _execute(action, expected, False)
+    # Ask logind first even when a world must be saved. _execute still
+    # checks other sessions and shutdown blockers before stopping anything.
+    try:
+        allowed = login("CanReboot" if action == "reboot" else "CanPowerOff")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        allowed = "unknown"
+    if allowed == "yes":
+        return _execute(action, expected, False)
     # The P3 desktop may have no working graphical authentication agent.
     result = subprocess.run(
         [
