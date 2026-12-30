@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileSystemModel,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -143,7 +144,13 @@ class Files(QWidget):
         self.setObjectName("files")
         self.setStyleSheet(f"""
           QWidget#files,QDialog,QMenu,QMessageBox,QListWidget {{background:{theme.background};color:{self.ink};}}
-          QWidget#places,QHeaderView::section {{background:{rail};color:{self.ink};}}
+          QWidget#strip,QWidget#places,QHeaderView::section {{background:{rail};color:{self.ink};}}
+          QTabBar::tab {{padding:7px 12px;min-width:90px;max-width:185px;}}
+          QTabBar::tab:selected {{background:{theme.background};color:{self.ink};border-bottom:2px solid {self.accent};}}
+          QWidget#commands {{border-bottom:1px solid {theme.border};}}
+          QWidget#crumbbar {{border:1px solid {theme.border};border-radius:7px;}}
+          QPushButton:disabled {{color:{"#777780" if theme.light else "#9696a1"};}}
+          QHeaderView::section {{border-radius:0;border-right:1px solid {theme.border};padding:7px;}}
           QScrollArea {{border:0;}}
           QLabel#heading {{font-size:23px;font-weight:650;letter-spacing:-0.5px;padding:5px;}}
           QLabel#group {{color:{self.ink};font-weight:600;padding-left:6px;}}
@@ -155,7 +162,7 @@ class Files(QWidget):
           QListView,QTreeView {{background:{theme.background};border:2px solid transparent;outline:0;}}
           QTreeView::item,QListView::item {{padding:4px;border-radius:5px;}}
           QPushButton:hover,QTabBar::tab:hover,QListView::item:hover,QTreeView::item:hover {{background:{rail};border:1px solid {theme.border};}}
-          QPushButton:checked,QTabBar::tab:selected,QMenu::item:selected,QAbstractItemView::item:selected {{background:{theme.accent};color:white;}}
+          QPushButton:checked,QMenu::item:selected,QAbstractItemView::item:selected {{background:{theme.accent};color:white;}}
           QPushButton#place[current=true] {{background:{theme.accent};color:white;}}
           QPushButton:focus,QAbstractItemView:focus,QLineEdit:focus,QTabBar:focus {{border:2px solid {self.accent};}}
         """)
@@ -164,15 +171,29 @@ class Files(QWidget):
         self.result.connect(self.done, Qt.QueuedConnection)
         self.busy = False
         self.volumes = []
-        root = layout(self, gap=0)
-        self.rail = QScrollArea()
-        self.rail.setFixedWidth(205 if theme.large else 182)
-        self.rail.setWidgetResizable(True)
-        root.addWidget(self.rail)
-        body = layout(vertical=True, margin=12, gap=9)
-        root.addLayout(body, 1)
-        tools = layout()
-        body.addLayout(tools)
+        root = layout(self, vertical=True, gap=0)
+        tabrow = QWidget()
+        tabrow.setObjectName("strip")
+        strip = layout(tabrow, margin=4)
+        root.addWidget(tabrow)
+        self.tabs = QTabBar()
+        self.tabs.setDrawBase(False)
+        self.tabs.setAccessibleName("Folders")
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setMovable(True)
+        self.tabs.setExpanding(False)
+        self.tabs.setElideMode(Qt.ElideMiddle)
+        self.history = []
+        self.tabs.tabMoved.connect(
+            lambda a, b: self.history.insert(b, self.history.pop(a))
+        )
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self.switch)
+        strip.addWidget(self.tabs)
+        strip.addWidget(self.button("plus", "New tab   Ctrl+T", self.new_tab))
+        strip.addStretch()
+        tools = layout(margin=7)
+        root.addLayout(tools)
         self.back_button = self.button(
             "arrow-left", "Back   Alt+Left", lambda: self.travel(False)
         )
@@ -188,11 +209,23 @@ class Files(QWidget):
                 lambda: self.go(self.path.parent),
             )
         )
+        tools.addWidget(self.button("refresh-cw", "Refresh   F5", self.refresh))
+        self.address = QStackedWidget()
+        crumbs = QWidget()
+        crumbs.setObjectName("crumbbar")
+        row = layout(crumbs, gap=1)
+        self.crumbs = layout(gap=1)
+        row.addLayout(self.crumbs)
+        row.addStretch()
+        row.addWidget(self.button("edit", "Edit address   Ctrl+L", self.edit_location))
+        self.address.addWidget(crumbs)
         self.location = QLineEdit()
         self.location.addAction(icon("folder", self.accent), QLineEdit.LeadingPosition)
         self.location.setAccessibleName("Location")
         self.location.returnPressed.connect(lambda: self.go(self.location.text()))
-        tools.addWidget(self.location, 2)
+        self.location.editingFinished.connect(lambda: self.address.setCurrentIndex(0))
+        self.address.addWidget(self.location)
+        tools.addWidget(self.address, 2)
         self.query = QLineEdit()
         self.query.addAction(icon("search", self.accent), QLineEdit.LeadingPosition)
         self.query.setClearButtonEnabled(True)
@@ -201,47 +234,53 @@ class Files(QWidget):
             "Filter this folder or press Enter to search subfolders"
         )
         self.query.setToolTip(
-            "Type to filter this folder. Press Enter to search names in subfolders."
+            "Filter by name or *.zip. Press Enter to search subfolders."
         )
         self.query.returnPressed.connect(self.search)
         QShortcut("Escape", self.query, activated=self.query.clear).setContext(
             Qt.WidgetShortcut
         )
         tools.addWidget(self.query, 1)
-        self.grid_button = self.button(
-            "layout-dashboard", "Grid view", lambda: self.display(0)
+        commands = QWidget()
+        commands.setObjectName("commands")
+        bar = layout(commands, margin=6, gap=3)
+        root.addWidget(commands)
+        bar.addWidget(
+            self.button("folder", "New folder   Ctrl+Shift+N", self.mkdir, "New folder")
         )
-        self.list_button = self.button("list", "List view", lambda: self.display(1))
+        self.copy_button = self.button("copy", "Copy   Ctrl+C", self.copy, "Copy")
+        bar.addWidget(self.copy_button)
+        bar.addWidget(self.button("paste", "Paste   Ctrl+V", self.paste, "Paste"))
+        self.rename_button = self.button("edit", "Rename   F2", self.rename, "Rename")
+        self.trash_button = self.button("trash-2", "Move to Trash", self.trash, "Trash")
+        bar.addWidget(self.rename_button)
+        bar.addWidget(self.trash_button)
+        bar.addStretch()
+        self.grid_button = self.button(
+            "layout-dashboard", "Icons   Ctrl+1", lambda: self.display(0)
+        )
+        self.list_button = self.button(
+            "list", "Details   Ctrl+2", lambda: self.display(1)
+        )
         for b in (self.grid_button, self.list_button):
             b.setCheckable(True)
-            tools.addWidget(b)
-        self.more = self.button("sliders-horizontal", "File actions", self.actions)
-        tools.addWidget(self.more)
-        strip = layout()
-        body.addLayout(strip)
-        self.tabs = QTabBar()
-        self.tabs.setDrawBase(False)
-        self.tabs.setAccessibleName("Folders")
-        self.tabs.setTabsClosable(True)
-        self.tabs.setMovable(True)
-        self.tabs.setExpanding(False)
-        self.tabs.setElideMode(Qt.ElideMiddle)
-        self.history = []
-        self.tabs.tabMoved.connect(
-            lambda a, b: self.history.insert(b, self.history.pop(a))
-        )
-        self.tabs.tabCloseRequested.connect(self.close_tab)
-        self.tabs.currentChanged.connect(self.switch)
-        strip.addWidget(self.tabs, 1)
-        strip.addWidget(self.button("plus", "New tab   Ctrl+T", self.new_tab))
-        self.crumbs = layout()
-        body.addLayout(self.crumbs)
+            bar.addWidget(b)
+        self.more = self.button("more", "More file actions", self.actions)
+        bar.addWidget(self.more)
+        main = layout(gap=0)
+        root.addLayout(main, 1)
+        self.rail = QScrollArea()
+        self.rail.setFixedWidth(220 if theme.large else 195)
+        self.rail.setWidgetResizable(True)
+        main.addWidget(self.rail)
+        body = layout(vertical=True, gap=0)
+        main.addLayout(body, 1)
         self.model = FolderModel(self)
         self.model.setReadOnly(True)
         self.model.setNameFilterDisables(False)
         self.query.textChanged.connect(
             lambda value: self.model.setNameFilters(
-                ["*" + value + "*"] if value else []
+                [value if "*" in value else "*" + value + "*"] if value else []
             )
         )
         self.views = QStackedWidget()
@@ -276,17 +315,25 @@ class Files(QWidget):
                 ("Delete", self.trash),
                 ("F2", self.rename),
                 ("Ctrl+C", self.copy),
+                ("Ctrl+Shift+C", self.copy_path),
                 ("Ctrl+V", self.paste),
             ):
                 QShortcut(key, view, activated=action).setContext(Qt.WidgetShortcut)
         self.details.setSortingEnabled(True)
         self.details.sortByColumn(0, Qt.AscendingOrder)
-        self.details.setColumnWidth(0, 300)
-        self.details.setColumnHidden(2, True)
+        header = self.details.header()
+        header.setStretchLastSection(False)
+        header.moveSection(3, 1)
+        header.moveSection(3, 2)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setMinimumSectionSize(85)
+        self.details.setColumnWidth(3, 194)
+        self.details.setColumnWidth(2, 119)
+        self.details.setColumnWidth(1, 98)
         self.status = text("")
         self.status.setObjectName("fileStatus")
         self.status.setWordWrap(True)
-        body.addWidget(self.status)
+        root.addWidget(self.status)
         for key, fn in (
             ("Alt+Left", lambda: self.travel(False)),
             ("Alt+Right", lambda: self.travel(True)),
@@ -294,6 +341,7 @@ class Files(QWidget):
             ("Ctrl+I", self.info),
             ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
             ("Ctrl+L", self.edit_location),
+            ("Alt+D", self.edit_location),
             ("Ctrl+F", self.query.setFocus),
             ("Ctrl+Shift+N", self.mkdir),
             ("Alt+Up", lambda: self.go(self.path.parent)),
@@ -311,7 +359,7 @@ class Files(QWidget):
             QShortcut(key, self, activated=fn)
         self.path = Path.home()
         self.new_tab()
-        self.display(int(updates.flag("files-list")))
+        self.display(int(not updates.flag("files-grid")))
         self.sidebar()
         self.model.directoryLoaded.connect(
             lambda p: self.count() if Path(p) == self.path else None
@@ -465,9 +513,6 @@ class Files(QWidget):
         panel = QWidget()
         panel.setObjectName("places")
         box = layout(panel, True, 12, 3)
-        title = text("Files")
-        title.setObjectName("heading")
-        box.addWidget(title)
 
         def section(name):
             box.addSpacing(12)
@@ -486,9 +531,32 @@ class Files(QWidget):
             box.addWidget(b)
 
         home = Path.home()
-        section("Locations")
+        section("Quick access")
+        place("house", "Home", lambda: self.go(home), home)
+        for p in (
+            home / "Desktop",
+            home / "Downloads",
+            home / "Documents",
+            home / "Pictures",
+            home / "Music",
+            home / "Videos",
+        ):
+            if p.is_dir():
+                place(
+                    {
+                        "Desktop": "monitor",
+                        "Downloads": "download",
+                        "Documents": "file-text",
+                    }.get(p.name, "folder"),
+                    p.name,
+                    lambda p=p: self.go(p),
+                    p,
+                )
+        for p in favorites():
+            place("folder", p.name or str(p), lambda p=p: self.go(p), p)
+        section("This PC")
         place(
-            "hard-drive", "Computer", lambda: self.go(Path.home().anchor), home.anchor
+            "hard-drive", "Local disk", lambda: self.go(Path.home().anchor), home.anchor
         )
         place("refresh-cw", "Scan USB", self.refresh)
         if (
@@ -518,21 +586,6 @@ class Files(QWidget):
                     "Eject " + Path(volume.ejectable).name,
                     lambda v=volume: self.eject(v),
                 )
-        section("Favorites")
-        place("house", "Home", lambda: self.go(home), home)
-        for p in (home / "Documents", home / "Downloads", home / "Pictures"):
-            if p.is_dir():
-                place("folder", p.name, lambda p=p: self.go(p), p)
-        for p in favorites():
-            place("folder", p.name or str(p), lambda p=p: self.go(p), p)
-        section("ORYON")
-
-        def local(path):
-            path.mkdir(exist_ok=True, parents=True)
-            self.go(path)
-
-        place("server", "Servers", lambda: local(core.SERVERS), core.SERVERS)
-        place("archive", "Backups", lambda: local(core.BACKUPS), core.BACKUPS)
         place("trash-2", "Trash", self.show_trash)
         box.addStretch()
         self.rail.setWidget(panel)
@@ -692,16 +745,25 @@ class Files(QWidget):
         self.back_button.setEnabled(bool(back))
         self.forward_button.setEnabled(bool(forward))
 
-    def send_to_restore(self, path):
-        self.desktop.navigate("Backups")
-        self.desktop.review_backup(path)
-
     def new_tab(self):
         self.history.append(([], []))
-        index = self.tabs.addTab("Home")
+        index = self.tabs.addTab(icon("folder", self.accent), "Home")
+        close = QPushButton("×")
+        close.setFixedSize(24, 24)
+        close.setStyleSheet("padding:0")
+        close.setAccessibleName("Close tab")
+        close.setToolTip("Close tab   Ctrl+W")
+        close.clicked.connect(lambda: self.close_button(close))
+        self.tabs.setTabButton(index, QTabBar.RightSide, close)
         self.tabs.setTabData(index, str(self.path))
         self.tabs.setCurrentIndex(index)
         self.go(self.path)
+
+    def close_button(self, button):
+        for i in range(self.tabs.count()):
+            if self.tabs.tabButton(i, QTabBar.RightSide) is button:
+                self.close_tab(i)
+                return
 
     def close_tab(self, index):
         if self.tabs.count() == 1:
@@ -715,6 +777,8 @@ class Files(QWidget):
             self.go(folder if Path(folder).is_dir() else Path.home(), record=False)
 
     def edit_location(self):
+        self.location.setText(str(self.path))
+        self.address.setCurrentIndex(1)
         self.location.setFocus()
         self.location.selectAll()
 
@@ -735,25 +799,40 @@ class Files(QWidget):
         self.history_buttons()
         self.path = path
         self.highlight_location()
+        self.address.setCurrentIndex(0)
         self.location.setText(str(path))
+        self.query.setPlaceholderText("Search " + (path.name or str(path)))
         self.query.clear()
         idx = self.tabs.currentIndex()
         self.tabs.setTabData(idx, str(path))
-        self.tabs.setTabText(idx, (path.name or str(path)).replace("&", "&&"))
+        self.tabs.setTabText(
+            idx,
+            ("Home" if path == Path.home() else path.name or str(path)).replace(
+                "&", "&&"
+            ),
+        )
         self.tabs.setTabToolTip(idx, str(path))
         self.setWindowTitle(f"{path.name or path} — ORYON Files")
         while self.crumbs.count():
             old = self.crumbs.takeAt(0).widget()
             old.hide()
             old.deleteLater()
-        for p in list(reversed(path.parents[:2])) + [path]:
+        home = Path.home()
+        chain = list(reversed(path.parents[:2])) + [path]
+        if home in chain:
+            chain = chain[chain.index(home) :]
+        for p in chain:
             b = self.button(
-                "folder" if p == path else "chevron-right",
+                "house"
+                if p == home
+                else "folder"
+                if p == chain[0]
+                else "chevron-right",
                 str(p),
                 lambda p=p: self.go(p),
-                p.name or str(p),
+                "Home" if p == home else p.name or str(p),
             )
-            b.setMaximumWidth(180)
+            b.setMaximumWidth(152)
             self.crumbs.addWidget(b)
         root = self.model.setRootPath(str(path))
         for v in (self.grid, self.details):
@@ -766,11 +845,16 @@ class Files(QWidget):
         if not self.busy:
             n = self.model.rowCount(self.grid.rootIndex())
             selected = len(self.selection())
-            if selected > 1:
-                self.status.setText(f"{selected} selected   ·   Ctrl+C to copy")
+            self.copy_button.setEnabled(selected > 0)
+            self.rename_button.setEnabled(selected == 1)
+            self.trash_button.setEnabled(selected == 1)
+            if selected > 0:
+                self.status.setText(
+                    f"  {n} items   |   {selected} selected   ·   Ctrl+C to copy"
+                )
                 return
             self.status.setText(
-                f"{n} item{'s' if n != 1 else ''}    ·    Space to preview    ·    Ctrl+F to search    ·    Ctrl+L for location"
+                f"  {n} item{'s' if n != 1 else ''}    ·    Space to preview    ·    Ctrl+F to search    ·    Ctrl+L for location"
             )
 
     def display(self, mode):
@@ -784,8 +868,9 @@ class Files(QWidget):
         self.views.currentWidget().setFocus()
         if selected:
             self.views.currentWidget().setCurrentIndex(self.model.index(str(selected)))
-        if updates.flag("files-list") != bool(mode):
-            updates.flag("files-list", bool(mode))
+        self.count()
+        if updates.flag("files-grid") != (mode == 0):
+            updates.flag("files-grid", mode == 0)
 
     def hidden(self):
         self.model.setFilter(self.model.filter() ^ QDir.Hidden)
@@ -827,9 +912,6 @@ class Files(QWidget):
                 )
             if selected.is_file() and selected.name.lower().endswith(ops.ARCHIVES):
                 menu.addAction(
-                    "Restore in Server Manager…", lambda: self.send_to_restore(selected)
-                )
-                menu.addAction(
                     "Extract here",
                     lambda: self.run(
                         "Extracting", lambda: ops.extract(selected), self.go
@@ -839,13 +921,19 @@ class Files(QWidget):
             menu.addAction("Rename    F2", self.rename)
             menu.addAction("Move to Trash", self.trash)
             menu.addSeparator()
+        if self.selection():
+            menu.addAction("Compress to ZIP…", self.compress)
+            menu.addAction("Copy as path", self.copy_path)
+            menu.addSeparator()
         menu.addAction("Paste copy    Ctrl+V", self.paste)
         menu.addAction("New folder    Ctrl+Shift+N", self.mkdir)
         hidden = menu.addAction("Show hidden files    Ctrl+H", self.hidden)
         hidden.setCheckable(True)
         hidden.setChecked(bool(self.model.filter() & QDir.Hidden))
         menu.addAction(
-            "Remove favorite" if self.path in favorites() else "Add favorite",
+            "Unpin from Quick access"
+            if self.path in favorites()
+            else "Pin to Quick access",
             lambda: self.guard(self.favorite),
         )
         pos = (
@@ -855,6 +943,32 @@ class Files(QWidget):
         )
         menu.exec(pos)
         menu.deleteLater()
+
+    def copy_path(self):
+        paths = self.selection()
+        if paths:
+            QApplication.clipboard().setText("\n".join(map(str, paths)))
+
+    def compress(self):
+        paths = self.selection()
+        if not paths:
+            return
+        folder = self.path
+        name, ok = QInputDialog.getText(
+            self,
+            "Compress to ZIP",
+            "Archive name",
+            text=(paths[0].name if len(paths) == 1 else "Archive") + ".zip",
+        )
+        if not ok or not name.strip():
+            return
+        if not name.lower().endswith(".zip"):
+            name += ".zip"
+        self.run(
+            "Creating ZIP",
+            lambda: ops.compress(paths, ops.child(folder, name)),
+            lambda path: self.reveal(folder, path) if folder == self.path else None,
+        )
 
     def info(self):
         path = self.selected() or self.path
@@ -948,22 +1062,7 @@ class Files(QWidget):
         if path.is_dir():
             self.go(path)
         elif path.name.lower().endswith(ops.ARCHIVES):
-            box = QMessageBox(self)
-            box.setWindowTitle("Open archive")
-            box.setTextFormat(Qt.PlainText)
-            box.setText(path.name)
-            box.setInformativeText(
-                "Extract to a new folder here or review a backup in Server Manager."
-            )
-            restore = box.addButton("Restore…", QMessageBox.ActionRole)
-            extract = box.addButton("Extract here", QMessageBox.AcceptRole)
-            box.setDefaultButton(box.addButton(QMessageBox.Cancel))
-            box.exec()
-            action = box.clickedButton()
-            box.deleteLater()
-            if action == restore:
-                self.send_to_restore(path)
-            elif action == extract:
+            if self.confirm(f"Extract {path.name} into a new folder here?"):
                 self.run("Extracting", lambda: ops.extract(path), self.go)
         elif (
             not path.is_file()

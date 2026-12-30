@@ -104,7 +104,9 @@ class Window(ManagerTools, Shell):
         self.timer.timeout.connect(self.refresh)
         self.timer.setInterval(2000)
         self.initial_style()
-        if self.standalone_manager:
+        if self.manager_only:
+            self.update_check = None
+        elif self.standalone_manager:
             self.hide_app()
             # Opening General is independent of opening Server Manager.
             self.update_check = None
@@ -217,7 +219,7 @@ class Window(ManagerTools, Shell):
         self.settings.open_section(key)
 
     def closeEvent(self, e):
-        if self.admin_task or (self.job and self.job.isRunning()):
+        if self.admin_task or self.job is not None:
             e.ignore()
         elif os.environ.get("ORYON_SHELL"):
             e.ignore()
@@ -228,6 +230,10 @@ class Window(ManagerTools, Shell):
     def work(self, fn, success=None):
         if self.job is not None:
             return
+        if self.manager_only:
+            from .manager_app import send
+
+            send("busy", True)
         self.setEnabled(False)
         self.window.setEnabled(False)
         self.caption.setText("Working…")
@@ -244,6 +250,10 @@ class Window(ManagerTools, Shell):
         self.result = value, error
 
     def finish(self):
+        if self.manager_only:
+            from .manager_app import send
+
+            send("busy", False)
         self.setEnabled(True)
         self.window.setEnabled(True)
         self.busy.hide()
@@ -459,7 +469,7 @@ class Window(ManagerTools, Shell):
             )
 
     def refresh(self):
-        if not self.window.isVisible() or not self.isEnabled():
+        if self.job or not self.window.isVisible() or not self.isEnabled():
             return
         if self.view == "Server" and self.current:
             if not self.stream_active():
@@ -479,7 +489,7 @@ class Window(ManagerTools, Shell):
             self.view == "Console"
             and self.isEnabled()
             and self.current
-            and self.isVisible()
+            and self.window.isVisible()
         ):
             if not self.log_proc:
                 self.log_change(c.tail(self.current))
@@ -1373,7 +1383,9 @@ def run(settings_only=False):
         settings = SettingsWindow()
         settings.open_section("System")
         return app.exec()
-    w = Window()
+    from .manager_app import DesktopSession
+
+    w = DesktopSession() if os.getenv("ORYON_SHELL") == "1" else Window()
     if os.getenv("ORYON_SHELL") == "1":
         app.setQuitOnLastWindowClosed(False)
         from . import hotkeys, laptop, lockscreen, recovery

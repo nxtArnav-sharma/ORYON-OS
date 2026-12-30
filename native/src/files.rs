@@ -122,6 +122,25 @@ fn root(input: &Value) -> Result<&Path> {
     Ok(path)
 }
 
+// Plain terms are substrings. A star switches to whole-name wildcard matching.
+fn name_matches(name: &str, query: &str) -> bool {
+    let Some((first, rest)) = query.split_once('*') else {
+        return name.contains(query);
+    };
+    let Some(mut tail) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts = rest.split('*');
+    let last = parts.next_back().unwrap_or("");
+    for part in parts {
+        let Some((_, next)) = tail.split_once(part) else {
+            return false;
+        };
+        tail = next;
+    }
+    tail.ends_with(last)
+}
+
 fn search(input: &Value) -> Result<Value> {
     let root = root(input)?;
     let query = input["query"]
@@ -176,7 +195,7 @@ fn search(input: &Value) -> Result<Value> {
                 continue;
             }
             let path = entry.path();
-            if name.to_lowercase().contains(&query) {
+            if name_matches(&name.to_lowercase(), &query) {
                 matches.push(path.strip_prefix(root)?.to_owned());
             }
             if meta.is_dir() {
@@ -436,6 +455,16 @@ mod tests {
         assert_eq!(fs::read(stage.join("world/level.dat")).unwrap(), b"data");
         assert!(stage_copy(&req).is_err());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn wildcard_search() {
+        assert!(name_matches("level.dat", "*.dat"));
+        assert!(name_matches("a日_b.txt", "a*_*.*"));
+        assert!(name_matches("image.png", "**"));
+        assert!(!name_matches("abc", "ab*bc"));
+        assert!(!name_matches("img.png.bak", "*.png"));
+        assert!(name_matches("img.png", "mg"));
     }
 
     #[test]

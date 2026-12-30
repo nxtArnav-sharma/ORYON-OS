@@ -65,6 +65,8 @@ def divider(height=None):
 
 
 class Shell(QWidget):
+    manager_only = False
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ORYON OS")
@@ -161,6 +163,39 @@ class Shell(QWidget):
         scroll.setWidget(self.pages)
         self.scroll = scroll
         core.addWidget(scroll, 1)
+        if self.manager_only:
+            from .manager_app import send
+
+            self.app_title = QLabel()
+            bounds = self.screen().availableGeometry()
+            self.window.resize(
+                min(1120, bounds.width() - 46), min(720, bounds.height() - 104)
+            )
+            for shortcut, fn in (
+                ("Ctrl+N", self.new),
+                ("Ctrl+M", self.hide_app),
+                ("F11", self.zoom),
+                ("Ctrl+,", self.open_settings),
+                ("Ctrl+U", lambda: self.open_settings("Updates")),
+                ("Ctrl+B", self.browser),
+            ):
+                QShortcut(QKeySequence(shortcut), self.window, activated=fn)
+            for shortcut, action in (
+                ("Ctrl+Space", "launcher"),
+                ("Ctrl+Shift+C", "quick"),
+                ("Ctrl+Shift+N", "notifications"),
+                ("Ctrl+Shift+W", "overview"),
+                ("Ctrl+Shift+D", "customize_dock"),
+                ("Ctrl+Shift+H", "hosting_mode"),
+                ("Ctrl+Alt+L", "lock"),
+                ("Ctrl+Shift+S", "screenshot"),
+            ):
+                QShortcut(
+                    QKeySequence(shortcut),
+                    self.window,
+                    activated=lambda k=action: send("action", k),
+                )
+            return
         self.top, bar = frame("top", False, 0, 5)
         self.top.setParent(self)
         bar.setContentsMargins(12, 0, 12, 0)
@@ -353,7 +388,9 @@ class Shell(QWidget):
         menu.addAction("Open " + title, lambda: self.activate_app(app))
         if key in ("folder", "terminal", "compass"):
             menu.addAction("Launch again", launch)
-        if key == "block" and self.window.isVisible():
+        if key == "block" and (
+            self.window.isVisible() or getattr(self, "manager", None)
+        ):
             menu.addAction("Minimize", self.hide_app)
         menu.addSeparator()
         menu.addAction("Remove from Dock", lambda: self.remove_tile(key))
@@ -665,6 +702,8 @@ class Shell(QWidget):
             self.window.setGeometry(target)
 
     def resizeEvent(self, e):
+        if self.manager_only:
+            return
         if (e.oldSize().width() < 1024) != (e.size().width() < 1024):
             self.clocktick()
         self.position()
@@ -750,24 +789,18 @@ class Shell(QWidget):
         m = QMenu(self)
         choices = {
             "File": [
-                ("New server", self.new),
-                (
-                    "Server files",
-                    lambda: self.files(
-                        c.path(self.current) / "game" if self.current else c.SERVERS
-                    ),
-                ),
-                ("Backups", lambda: self.navigate("Backups")),
+                ("Files", lambda: self.files()),
+                ("Home", lambda: self.files(Path.home())),
+                ("Terminal", lambda: self.spawn("foot")),
+                ("Downloads", lambda: self.files(Path.home() / "Downloads")),
             ],
             "View": [
                 ("Control Center", self.quick),
                 ("Notifications", self.notifications),
                 ("Customize Dock…", self.customize_dock),
-                ("Overview", lambda: self.navigate("Overview")),
+                ("Overview", self.overview),
                 ("System Settings", lambda: self.navigate("System")),
-                ("Server preferences", lambda: self.navigate("Preferences")),
                 ("Monitor", lambda: self.navigate("Monitor")),
-                ("Refresh", lambda: self.navigate(self.view or "Overview")),
             ],
             "Window": [
                 ("All windows", self.overview),

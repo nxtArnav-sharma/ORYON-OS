@@ -264,31 +264,46 @@ class ManagerTools:
             )
 
     def browse_drives(self):
-        window = self.files()
-        if window:
-            window.show_drives()
+        root = Path("/media") / Path.home().name
+        if not root.is_dir():
+            import getpass
 
-    def choose_backup(self):
+            root = Path("/media") / getpass.getuser()
+        try:
+            mounted = root.is_dir() and any(root.iterdir())
+        except OSError:
+            mounted = False
+        if mounted:
+            self.choose_backup(root)
+        else:
+            QMessageBox.information(
+                self.window,
+                "USB drives",
+                "Open the drive in Files first, then return to Backups to choose the archive.",
+            )
+            self.files()
+
+    def choose_backup(self, folder=None):
         path = QFileDialog.getOpenFileName(
             self,
             "Restore a server or world",
-            str(Path.home() / "Downloads"),
+            str(folder or Path.home()),
             "Backups (*.zip *.tar.gz *.tgz *.tar *.tar.xz *.tar.bz2 *.rar *.7z);;All files (*)",
         )[0]
         if path:
             self.review_backup(path)
 
     def review_backup(self, path):
-        from . import imports
+        from . import tasks
 
         if self.job:
             return QMessageBox.information(
                 self, "Restore", "Wait for the current task to finish."
             )
-        self.work(lambda: imports.inspect(path), self.restore_dialog)
+        tasks.start(self, "review", path, self.restore_dialog)
 
     def restore_dialog(self, backup):
-        from . import worlds
+        from . import tasks
         from .desktop import btn, combo, label, number, row
 
         d = QDialog(self.window)
@@ -377,14 +392,11 @@ class ManagerTools:
                         + (f"\nPrevious world saved to {previous}" if previous else ""),
                     )
 
-                self.work(lambda: worlds.restore(n, backup.unchanged()), restored)
+                tasks.start(self, "world", backup.source, restored, backup.identity, n)
             else:
                 n, p = name.text().strip(), port.value()
-                raw = backup if backup.kind == "Modded server" else None
-                self.work(
-                    lambda: vault.recover(backup.unchanged(), n, p, raw=raw),
-                    self.reload,
-                )
+                op = "modded" if backup.kind == "Modded server" else "full"
+                tasks.start(self, op, backup.source, self.reload, backup.identity, n, p)
         d.deleteLater()
 
     def full_backups(self, layout, n):

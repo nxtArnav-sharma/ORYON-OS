@@ -79,6 +79,52 @@ class Matches:
     limited: bool
 
 
+def name_matches(name, query):
+    name = name.lower()
+    if "*" not in query:
+        return query in name
+    first, *parts, last = query.split("*")
+    if not name.startswith(first):
+        return False
+    tail = name[len(first) :]
+    for part in parts:
+        if part:
+            _, found, tail = tail.partition(part)
+            if not found:
+                return False
+    return tail.endswith(last)
+
+
+def compress(paths, target):
+    """Create a ZIP from a private snapshot. Reuse the bounded, link-free copy engine."""
+    core.check(not os.path.lexists(target), "This archive already exists.")
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".oryon-") as tmp:
+        snapshot = Path(tmp) / "items"
+        snapshot.mkdir()
+        copy_selection(paths, snapshot)
+        archive = Path(tmp) / "packed.zip"
+        with zipfile.ZipFile(
+            archive,
+            "x",
+            compression=zipfile.ZIP_DEFLATED,
+            compresslevel=3,
+            strict_timestamps=False,
+        ) as z:
+
+            def failed(exc):
+                raise exc
+
+            for base, dirs, files in os.walk(snapshot, onerror=failed):
+                folder = Path(base)
+                for name in dirs + files:
+                    item = folder / name
+                    child(folder, name)
+                    z.write(item, item.relative_to(snapshot).as_posix())
+        with zipfile.ZipFile(archive) as z:
+            core.check(z.testzip() is None, "Failed to verify compressed files.")
+        return unique_move(archive, target)
+
+
 def search(root, query, hidden=False):
     """Search names only. Keep the same visit, depth and result limits in both paths."""
     root = Path(root).absolute()
@@ -112,7 +158,7 @@ def search(root, query, hidden=False):
                 relative.parts
                 and not relative.anchor
                 and ".." not in relative.parts
-                and query in relative.name.lower()
+                and name_matches(relative.name, query)
                 and (
                     hidden or not any(part.startswith(".") for part in relative.parts)
                 ),
@@ -153,7 +199,7 @@ def search(root, query, hidden=False):
                     ):
                         skipped += 1
                         continue
-                    if query in entry.name.lower():
+                    if name_matches(entry.name, query):
                         matches.append(Path(entry.path))
                     if directory:
                         if depth < 31:
