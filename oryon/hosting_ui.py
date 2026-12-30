@@ -103,18 +103,21 @@ class Status(QPushButton):
     def player_result(self, rows):
         self.loading = False
         for name, state, count in rows:
-            if (
-                name in self.actions
-                and self.states.get(name) == state
-                and count is not None
-            ):
-                self.actions[name].setText(f"{name}    ·    {count} online")
+            if name in self.actions and self.states.get(name) == state:
+                if count is not None:
+                    suffix = f"{count} online"
+                elif state == "Running":
+                    suffix = "Running · count unavailable"
+                else:
+                    continue
+                self.actions[name].setText(f"{name}    ·    {suffix}")
 
     def open_menu(self):
         self.refresh()
         menu = QMenu(self)
-        menu.setMinimumWidth(245)
-        menu.addSection("Minecraft servers")
+        menu.setMinimumWidth(290)
+        running = list(self.states.values()).count("Running")
+        menu.addSection(f"Minecraft servers    ·    {running} running")
         for name, state in self.states.items():
             self.actions[name] = menu.addAction(
                 f"{name}    ·    {state}",
@@ -127,7 +130,7 @@ class Status(QPushButton):
 
             def read():
                 try:
-                    rows = list(hosting.status())
+                    rows = list(hosting.status(batch=True))
                 except Exception:
                     rows = []
                 try:

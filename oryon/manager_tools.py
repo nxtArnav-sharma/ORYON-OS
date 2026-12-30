@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QVBoxLayout,
 )
 
@@ -80,6 +82,49 @@ def save_text(name, file, old, new):
 
 
 class ManagerTools:
+    def review_content(self, name, plan, library):
+        """Show every file and required dependency before applying a managed plan."""
+        from .desktop import btn, label, row
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Review changes to " + name)
+        dialog.resize(min(600, self.width() - 40), min(460, self.height() - 40))
+        box = QVBoxLayout(dialog)
+        root = next(iter(plan))
+        provider = "CurseForge" if root.startswith("cf-") else "Modrinth"
+        count = len(plan) - 1
+        box.addWidget(label(plan[root]["name"], "section"))
+        box.addWidget(
+            label(
+                f"{provider}   ·   {count} required "
+                + ("dependency" if count == 1 else "dependencies"),
+                "hint",
+            )
+        )
+        files = QListWidget()
+        files.setAccessibleName("Selected project and required dependencies")
+        for pid, item in plan.items():
+            role = "Selected" if pid == root else "Required"
+            version = str(item["version"])
+            if pid in library and library[pid]["version"] != version:
+                version = f"{library[pid]['version']}  →  {version}"
+            files.addItem(
+                f"{role}    ·    {item['name']}    ·    {version}\n{item['folder']}/{item['file']['filename']}"
+            )
+        box.addWidget(files)
+        box.addWidget(
+            label(
+                "Only install projects you trust. Stop the server before making changes.",
+                "hint",
+            )
+        )
+        cancel = btn("Cancel", dialog.reject)
+        box.addLayout(row(None, cancel, btn("Apply changes", dialog.accept, "primary")))
+        cancel.setDefault(True)
+        accepted = dialog.exec() == QDialog.Accepted
+        dialog.deleteLater()
+        return accepted
+
     def edit(self, n):
         from .desktop import btn, label, row
 
@@ -219,14 +264,44 @@ class ManagerTools:
         cfg = c.config(n)
         form = QFormLayout()
         layout.addWidget(label("Runtime and recovery", "section"))
+        target = host.major(cfg["version"])
+        guidance = f"Minecraft {cfg['version']}"
+        if target:
+            guidance += f"   ·   Java {target} recommended"
         layout.addWidget(
-            label(
-                f"Available memory   {host.available_mb() or '—'} MiB    ·    Stop before changing resources.",
-                "hint",
-            )
+            label(guidance + "   ·   Stop before changing resources.", "hint")
         )
+        memory = label("", "hint")
+        gauge = QProgressBar()
+        gauge.setTextVisible(False)
+        gauge.setFixedHeight(6)
+        gauge.setAccessibleName("Memory needed to start the server")
+        layout.addWidget(memory)
+        layout.addWidget(gauge)
         layout.addLayout(form)
         ram = number(cfg["ram"], 512, 65536)
+
+        def preview(heap):
+            available = host.available_mb()
+            needed = heap + 768  # Keep in sync with host.headroom.
+            text = f"{needed:,} MiB needed at start, including 768 MiB spare"
+            gauge.setVisible(available is not None)
+            if available is not None:
+                text += f"   ·   {available:,} MiB available"
+                if needed > available:
+                    text += f"   ·   Short by {needed - available:,} MiB"
+                gauge.setRange(0, max(1, available))
+                gauge.setValue(min(needed, available))
+                gauge.setStyleSheet(
+                    "QProgressBar::chunk {background:#ff967f;}"
+                    if needed > available
+                    else ""
+                )
+            gauge.setAccessibleDescription(text)
+            memory.setText(text)
+
+        ram.valueChanged.connect(preview)
+        preview(ram.value())
         priority = combo(["Background", "Normal", "High"])
         weights = [25, 100, 250]
         priority.setCurrentIndex(weights.index(cfg.get("weight", 100)))

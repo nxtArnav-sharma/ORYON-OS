@@ -70,7 +70,7 @@ def confirm(parent, action, active):
         detail += f"\n\nPlayers will disconnect. ORYON will save and stop these servers first.\n{names}"
         if updates.flag("shutdown-backup"):
             detail += "\nA verified backup will be kept for each. A backup failure cancels this request."
-    detail += "\n\nEnter your login password if prompted."
+    detail += "\n\nIf Terminal asks for your login password, press Ctrl+C to cancel."
     body = QLabel(detail)
     body.setTextFormat(Qt.PlainText)
     body.setObjectName("hint")
@@ -80,6 +80,7 @@ def confirm(parent, action, active):
     box.addWidget(body)
     box.addSpacing(6)
     cancel = QPushButton("Cancel")
+    cancel.setAccessibleDescription("Keep this session and its servers running.")
     proceed = QPushButton(title)
     proceed.setObjectName("primary")
     proceed.setAutoDefault(False)
@@ -106,5 +107,11 @@ def ask(parent, action, busy):
         if available() and confirm(parent, action, active) and available():
             parent.work(lambda: power.request(action, active))
 
+    def preflight():
+        # Catch blockers before asking for a password. Execution checks again
+        # under the server locks, even if nothing was running during review.
+        power.check_session()
+        return power.running()
+
     if available():
-        parent.work(power.running, review)
+        parent.work(preflight, review)

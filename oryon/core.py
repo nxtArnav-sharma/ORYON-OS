@@ -54,6 +54,16 @@ OPTIONS = {
 }
 
 
+def server_plan(operation, **payload):
+    """The engine reports rejected plans explicitly. Only unavailable work falls back."""
+    from . import native
+
+    result = native.request("server", operation, payload)
+    if isinstance(result, dict) and "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
 def options(name):
     fields = (
         (path(name) / "game/server.properties")
@@ -68,15 +78,27 @@ def options(name):
 
 
 def moderate(name, action, player):
-    check(
-        action
-        in ("kick", "ban", "pardon", "op", "deop", "whitelist add", "whitelist remove"),
-        "Unknown action.",
-    )
-    check(
-        re.fullmatch(r"[A-Za-z0-9_]{1,16}", player), "Enter a valid Java player name."
-    )
-    command(name, action + " " + player)
+    line = server_plan("moderate", action=action, player=player)
+    if line is None:
+        check(
+            action
+            in (
+                "kick",
+                "ban",
+                "pardon",
+                "op",
+                "deop",
+                "whitelist add",
+                "whitelist remove",
+            ),
+            "Unknown action.",
+        )
+        check(
+            re.fullmatch(r"[A-Za-z0-9_]{1,16}", player),
+            "Enter a valid Java player name.",
+        )
+        line = action + " " + player
+    command(name, line)
 
 
 def check(ok, message):
@@ -104,10 +126,29 @@ def names():
 
 def create(name, software, version, port, ram, jar=None):
     p = path(name)
-    check(software in TYPES, "Unknown server software.")
-    check(re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", version), "Enter a valid version.")
-    check(1024 <= port <= 65535 and 512 <= ram <= 65536, "Invalid port or RAM.")
-    check(all(config(n)["port"] != port for n in names()), "Port already assigned.")
+    assigned = [config(n)["port"] for n in names()]
+    instance = {"software": software, "version": version, "port": port, "ram": ram}
+    plan = server_plan("profile", name=name, assigned=assigned, **instance)
+    if plan is None:
+        check(software in TYPES, "Unknown server software.")
+        check(
+            re.fullmatch(r"[A-Za-z0-9._+-]{1,48}", version)
+            and version not in (".", ".."),
+            "Enter a valid version.",
+        )
+        check(
+            type(port) is int
+            and type(ram) is int
+            and 1024 <= port <= 65535
+            and 512 <= ram <= 65536,
+            "Invalid port or RAM.",
+        )
+        check(port not in assigned, "Port already assigned.")
+        properties = (
+            f"server-port={port}\nonline-mode=true\nlevel-name=world\nmotd={name}\n"
+        )
+    else:
+        instance, properties = plan["instance"], plan["properties"]
     p.mkdir(parents=True, mode=0o700)
     try:
         game = p / "game"
@@ -115,11 +156,9 @@ def create(name, software, version, port, ram, jar=None):
         if jar:
             check(Path(jar).suffix.lower() == ".jar", "Choose a trusted server JAR.")
             shutil.copyfile(jar, game / "server.jar")
-        (game / "server.properties").write_text(
-            f"server-port={port}\nonline-mode=true\nlevel-name=world\nmotd={name}\n"
-        )
+        (game / "server.properties").write_text(properties)
         (p / "instance.json").write_text(
-            json.dumps(dict(software=software, version=version, port=port, ram=ram)),
+            json.dumps(instance),
             encoding="utf8",
         )
     except Exception:
@@ -193,23 +232,35 @@ def exclusive(fn):
     return guarded
 
 
+def _option_lines(changes):
+    check(changes.keys() <= OPTIONS.keys(), "Invalid option.")
+    lines = server_plan("options", changes=list(changes.items()), schema=OPTIONS)
+    if lines is not None:
+        return lines
+    for key, value in changes.items():
+        spec = OPTIONS[key]
+        if isinstance(spec[0], int):
+            check(
+                isinstance(value, str)
+                and value.isascii()
+                and value.isdecimal()
+                and spec[1] <= int(value) <= spec[2],
+                "Invalid number.",
+            )
+        else:
+            check(value in spec, "Invalid option.")
+    return [k + "=" + v for k, v in changes.items()]
+
+
 @exclusive
 def save_options(name, changes):
     stopped(name)
     target = path(name) / "game/server.properties"
     check(not target.is_symlink(), "Linked properties are unsupported.")
-    for key, value in changes.items():
-        spec = OPTIONS[key]
-        if isinstance(spec[0], int):
-            check(
-                value.isdecimal() and spec[1] <= int(value) <= spec[2],
-                "Invalid number.",
-            )
-        else:
-            check(value in spec, "Invalid option.")
+    edits = _option_lines(changes)
     lines = target.read_text(encoding="latin1").splitlines()
     keep = [s for s in lines if s.partition("=")[0].strip() not in changes]
-    keep.extend(k + "=" + v for k, v in changes.items())
+    keep.extend(edits)
     temp = target.with_suffix(".oryon-tmp")
     with temp.open("x", encoding="latin1") as file:
         file.write("\n".join(keep) + "\n")

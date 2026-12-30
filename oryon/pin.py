@@ -24,6 +24,8 @@ uid=int(os.environ["SUDO_UID"])
 os.environ.clear()
 os.environ["PATH"]="/usr/sbin:/usr/bin:/sbin:/bin"
 path,version,action=sys.argv[1:4]
+if action=="rename" and len(sys.argv)==5:
+    os.environ["ORYON_LOGIN"]=sys.argv[4]
 if action=="graphical" and len(sys.argv)==7:
     os.environ["ORYON_DISPLAY"]=sys.argv[4]
     os.environ["ORYON_MUTE"]="1" if sys.argv[5]=="1" else "0"
@@ -32,7 +34,7 @@ if uid<1000 or uid==65534 or os.geteuid()!=0:
     raise SystemExit("Use your installed administrator account.")
 if action in ("set","remove"):
     helper="oryon/pin_service.py"
-elif action in ("password","custom","graphical","console","powerpolicy","restorepolicy","quietboot","restoreboot"):
+elif action in ("rename","cancelrename","password","custom","graphical","console","powerpolicy","restorepolicy","quietboot","restoreboot"):
     helper="oryon/accounts.py"
 else:
     raise SystemExit("Unknown account action.")
@@ -61,6 +63,8 @@ with tempfile.TemporaryDirectory(dir="/run") as folder:
             raise SystemExit("Release version mismatch.")
         source=z.read(helper)
         payload=(z.read("oryon/assets/afterglow.png"),z.read("oryon/greeter.py")) if action=="graphical" else source
+        if action=="rename":
+            payload=z.read("native/oryon-engine")
         if action in ("quietboot","restoreboot"):
             payload=z.read("oryon/dualboot.py")
     scope={"__name__":"verified_service"}
@@ -74,6 +78,8 @@ def command(action):
     if not pkg or action not in (
         "set",
         "remove",
+        "rename",
+        "cancelrename",
         "password",
         "custom",
         "graphical",

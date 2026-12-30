@@ -405,7 +405,27 @@ def valid_password(password):
     return 1 <= len(password.encode("utf-8")) <= 128 and password.isprintable()
 
 
-def deploy(key, password):
+def valid_login(name):
+    return bool(re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", name)) and name not in (
+        "root",
+        "daemon",
+        "nobody",
+        "bin",
+        "sys",
+        "sync",
+        "www-data",
+    )
+
+
+def deploy(key, password, login="user"):
+    require(valid_login(login), "Invalid login name.")
+    if login != "user":
+        entries = (BASE / "etc/passwd").read_text().splitlines()
+        require(
+            not any(line.startswith(login + ":") for line in entries)
+            and not os.path.lexists(BASE / "home" / login),
+            "Login name already exists.",
+        )
     require(
         valid_password(password),
         "Use 1 to 128 bytes of printable text.",
@@ -459,6 +479,18 @@ def deploy(key, password):
         ).strip()
         run("/usr/sbin/chpasswd", "-R", str(r), "-e", data=b"user:" + hashed + b"\n")
         run("/usr/sbin/usermod", "-R", str(r), "-aG", "sudo,netdev", "user")
+        if login != "user":
+            run(
+                "/usr/sbin/usermod",
+                "-R",
+                str(r),
+                "-l",
+                login,
+                "-m",
+                "-d",
+                "/home/" + login,
+                "user",
+            )
         for name in ("vmlinuz", "initrd.img"):
             require(
                 any((r / "boot").glob(name + "-*")) and (r / name).is_symlink(),
@@ -492,7 +524,11 @@ if __name__ == "__main__":
                 )
             )
         else:
-            deploy(sys.argv[1], sys.stdin.readline().rstrip("\n"))
+            deploy(
+                sys.argv[1],
+                sys.stdin.readline().rstrip("\n"),
+                sys.argv[2] if len(sys.argv) > 2 else "user",
+            )
     except subprocess.CalledProcessError as error:
         print(
             Path(error.cmd[0]).name

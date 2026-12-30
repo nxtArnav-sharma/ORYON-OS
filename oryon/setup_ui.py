@@ -89,13 +89,19 @@ class Assistant(QDialog):
         self.title = text(26, "#ffffff", True)
         self.body = text(15, "#c8cfe0")
         self.internal = False
+        self.login = QLineEdit("user")
+        self.login.setMaxLength(31)
+        self.login.setAccessibleName("Linux username")
+        self.login.setPlaceholderText("Login name")
+        box.addWidget(self.login)
         self.password = QLineEdit()
         self.repeat = QLineEdit()
         for field, hint in [
-            (self.password, "Login password for user · four digits or a passphrase"),
+            (self.password, "Login password · four digits or a passphrase"),
             (self.repeat, "Confirm password"),
         ]:
             field.setEchoMode(QLineEdit.Password)
+            field.setAccessibleName(hint)
             field.setPlaceholderText(hint)
             field.setMaxLength(128)
             box.addWidget(field)
@@ -136,7 +142,7 @@ class Assistant(QDialog):
     def show_page(self, page, title, body, detail, left, right, icon):
         self.page = page
         self.usb.setVisible(page == "Setup")
-        for w in (self.confirm, self.password, self.repeat):
+        for w in (self.confirm, self.login, self.password, self.repeat):
             w.setVisible(page == "Dual boot")
         self.art.setVisible(page != "Dual boot")
         self.step.setText("O R Y O N     /     " + page.upper())
@@ -188,6 +194,11 @@ class Assistant(QDialog):
             self.internal = True
             self.start("scan")
         elif self.page == "Dual boot":
+            if not dualboot.valid_login(self.login.text()):
+                self.detail.setText(
+                    "Start with a lowercase letter. Use up to 31 letters, digits, hyphens or underscores."
+                )
+                return
             pw = self.password.text()
             if not dualboot.valid_password(pw):
                 self.detail.setText(
@@ -240,7 +251,16 @@ class Assistant(QDialog):
             .read_text(encoding="utf8")
         )
         self.proc.start(
-            "/usr/bin/sudo", ["-n", "/usr/bin/python3", "-I", "-c", script, arg]
+            "/usr/bin/sudo",
+            [
+                "-n",
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                script,
+                arg,
+                *([self.login.text()] if self.internal and not self.listing else []),
+            ],
         )
 
         if self.internal and not self.listing:
@@ -284,7 +304,7 @@ class Assistant(QDialog):
                 "Install alongside macOS",
                 description
                 + "\nOnly these two volumes will be written. APFS and OpenCore stay in place.",
-                "Sign in as user. Storage is unencrypted. Short passwords are easy to guess.",
+                "Choose your login name. Storage is unencrypted. Short passwords are easy to guess.",
                 "Back",
                 "Install ORYON",
                 "hard-drive",
@@ -293,7 +313,7 @@ class Assistant(QDialog):
             self.show_page(
                 "Complete",
                 "ORYON OS is installed",
-                "Shut down, unplug the installer, then choose ORYONBOOT in OpenCore. Sign in as user with your new password.",
+                f"Shut down, unplug the installer, then choose ORYONBOOT in OpenCore. Sign in as {self.login.text()} with your new password.",
                 "Your original EFI partition and APFS were left in place.",
                 "Done",
                 "",

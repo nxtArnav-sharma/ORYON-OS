@@ -20,6 +20,7 @@ from . import VERSION, appearance, assist, network, system, updates
 from .control_center import ControlCenter, Toggle
 from .desktop import Job, btn, label, row
 from .shell import Shell
+from .search import Index
 from .visual import STYLE, frame, icon, pix
 
 # A section's search terms include the names of controls inside it.
@@ -115,13 +116,30 @@ class TitleBar(QWidget):
                 f"QPushButton {{padding:0;border:0;border-radius:6px;background:{color};}} QPushButton:hover,QPushButton:focus {{border:2px solid #ffffff;}}"
             )
             bar.addWidget(dot)
+        bar.addSpacing(8)
+        panel.history_buttons = []
+        for name, symbol, delta, shortcut in (
+            ("Back", "‹", -1, "Alt+Left"),
+            ("Forward", "›", 1, "Alt+Right"),
+        ):
+            arrow = btn(symbol, lambda step=delta: panel.history_step(step))
+            arrow.setFixedSize(28, 26)
+            arrow.setAccessibleName(name)
+            arrow.setToolTip(name + "   " + shortcut)
+            arrow.setStyleSheet(
+                "QPushButton{font-size:21px;padding:0;border-radius:6px;}"
+            )
+            arrow.setEnabled(False)
+            QShortcut(shortcut, panel, activated=arrow.click)
+            panel.history_buttons.append(arrow)
+            bar.addWidget(arrow)
         bar.addStretch()
         title = label(panel.windowTitle(), "caption")
         title.setAttribute(Qt.WA_TransparentForMouseEvents)
         panel.windowTitleChanged.connect(title.setText)
         bar.addWidget(title)
         bar.addStretch()
-        bar.addSpacing(55)
+        bar.addSpacing(135)
 
     def zoom(self):
         window = self.window()
@@ -153,6 +171,8 @@ class SettingsWindow(ControlCenter, QWidget):
         self.resize(min(900, area.width() - 24), min(648, area.height() - 168))
         self.setMinimumSize(640, 460)
         self.view = ""
+        self.history = []
+        self.history_pos = -1
         self.job = self.release = self.checker = None
         self.status = "Check for a signed ORYON desktop and Server Manager update."
         self.online = False
@@ -234,6 +254,7 @@ class SettingsWindow(ControlCenter, QWidget):
         self.query.setPlaceholderText("Search settings")
         self.query.setAccessibleName("Search settings")
         self.query.setClearButtonEnabled(True)
+        self.index = Index(self, [(name, tags) for name, _, tags in SECTIONS.values()])
         self.query.textChanged.connect(self.filter_sections)
         self.query.returnPressed.connect(self.open_match)
         left.addWidget(self.query)
@@ -280,18 +301,22 @@ class SettingsWindow(ControlCenter, QWidget):
         self.nav[key].setFocus()
 
     def filter_sections(self, text):
-        for key, button in self.nav.items():
-            terms = SECTIONS[key]
-            button.setVisible(
-                text.casefold().strip() in (terms[0] + " " + terms[2]).casefold()
-            )
-        self.no_matches.setVisible(all(b.isHidden() for b in self.nav.values()))
+        self.matches = self.index.matches(text)
+        for i, button in enumerate(self.nav.values()):
+            button.setVisible(i in self.matches)
+        self.no_matches.setVisible(not self.matches)
+        if not text:
+            self.index.close()
 
     def open_match(self):
-        for key, button in self.nav.items():
-            if not button.isHidden():
-                self.open_section(key)
-                return
+        matches = getattr(self, "matches", [0])
+        if matches:
+            self.open_section(list(self.nav)[matches[0]])
+
+    def hideEvent(self, event):
+        if hasattr(self, "index"):
+            self.index.close()
+        super().hideEvent(event)
 
     def minimize_panel(self):
         # labwc can minimize the fullscreen parent alongside a transient.
@@ -319,7 +344,19 @@ class SettingsWindow(ControlCenter, QWidget):
 
     navigate = open_section
 
+    def history_step(self, delta):
+        dest = self.history_pos + delta
+        if self.job or not 0 <= dest < len(self.history):
+            return
+        self.history_pos = dest
+        self.open_section(self.history[dest])
+
     def showpage(self, key):
+        if not self.history or self.history[self.history_pos] != key:
+            self.history = (self.history[: self.history_pos + 1] + [key])[-30:]
+            self.history_pos = len(self.history) - 1
+        self.history_buttons[0].setEnabled(self.history_pos > 0)
+        self.history_buttons[1].setEnabled(self.history_pos + 1 < len(self.history))
         self.view = key
         for name, button in self.nav.items():
             button.setChecked(name == key)

@@ -63,28 +63,44 @@ def download(url, output, algorithm=None, digest=None):
         os.link(f, output)
 
 
+def _plan(software, version, data=None, experimental=False):
+    """Send only public build metadata. Downloads and execution stay here."""
+    return c.server_plan(
+        "install",
+        software=software,
+        version=version,
+        data=data,
+        experimental=experimental,
+    )
+
+
 def resolve(software, version, experimental=False):
     v = quote(version, safe="")
     if software in ("Vanilla", "Snapshots"):
         manifest = get(
             "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
         )
-        kind = "release" if software == "Vanilla" else "snapshot"
-        item = next(
-            (
-                x
-                for x in manifest["versions"]
-                if x["id"] == version and x["type"] == kind
-            ),
-            None,
-        )
-        c.check(item, "No matching Mojang version.")
-        f = get(item["url"])["downloads"]["server"]
+        url = _plan(software, version, manifest["versions"])
+        if url is None:
+            kind = "release" if software == "Vanilla" else "snapshot"
+            url = next(
+                (
+                    x["url"]
+                    for x in manifest["versions"]
+                    if x["id"] == version and x["type"] == kind
+                ),
+                None,
+            )
+        c.check(url, "No matching Mojang version.")
+        f = get(url)["downloads"]["server"]
         return f["url"], "sha1", f["sha1"]
     if software in ("Paper", "Folia"):
         items = get(
             f"https://fill.papermc.io/v3/projects/{software.lower()}/versions/{v}/builds"
         )
+        plan = _plan(software, version, items, experimental)
+        if plan is not None:
+            return tuple(plan)
         item = next((x for x in items if x["channel"] == "STABLE"), None)
         if not item and items and experimental:
             item = max(items, key=lambda x: x["id"])
@@ -95,17 +111,32 @@ def resolve(software, version, experimental=False):
         f = item["downloads"]["server:default"]
         return f["url"], "sha256", f["checksums"]["sha256"]
     if software == "Fabric":
+        loaders = get(f"{FAB}/loader/{v}")
+        installers = get(FAB + "/installer")
+        plan = _plan(software, version, {"loaders": loaders, "installers": installers})
+        if plan is not None:
+            return tuple(plan)
         loader = next(
-            i["loader"]["version"]
-            for i in get(f"{FAB}/loader/{v}")
-            if i["loader"]["stable"]
+            (i["loader"]["version"] for i in loaders if i["loader"]["stable"]), None
         )
-        tool = next(i["version"] for i in get(FAB + "/installer") if i["stable"])
+        tool = next((i["version"] for i in installers if i["stable"]), None)
+        c.check(
+            all(
+                x and x not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._+-]+", x)
+                for x in (loader, tool)
+            ),
+            "No stable Fabric loader or installer.",
+        )
         return f"{FAB}/loader/{v}/{loader}/{tool}/server/jar", None, None
     if software == "Purpur":
         base = "https://api.purpurmc.org/v2/purpur/" + v
         info = get(base + "/latest")
-        return base + "/" + info["build"] + "/download", "md5", info["md5"]
+        plan = _plan(software, version, info)
+        if plan is not None:
+            return tuple(plan)
+        build = str(info["build"])
+        c.check(re.fullmatch("[0-9]+", build), "Unknown Purpur build.")
+        return base + "/" + build + "/download", "md5", info["md5"]
     raise ValueError("Supply a runnable server JAR. Installer JARs are not launchers.")
 
 
@@ -114,8 +145,14 @@ def loader_url(software, v):
         promos = get(
             "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
         )["promos"]
+        plan = _plan(software, v, promos)
+        if plan is not None:
+            return tuple(plan)
         release = promos.get(v + "-recommended") or promos.get(v + "-latest")
-        c.check(release and re.fullmatch(r"[\d.]+", release), "Unknown Forge build.")
+        c.check(
+            release and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", release),
+            "Unknown Forge build.",
+        )
         build = v + "-" + release
         base = "https://maven.minecraftforge.net/net/minecraftforge/forge/"
         return f"{base}{build}/forge-{build}-installer.jar", "sha1"
@@ -124,6 +161,9 @@ def loader_url(software, v):
     versions = get(
         "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"
     )["versions"]
+    plan = _plan(software, v, versions)
+    if plan is not None:
+        return tuple(plan)
     prefix = ".".join(match.groups()) + "."
     options = [
         i for i in versions if i.startswith(prefix) and i[len(prefix) :].isdigit()
@@ -233,9 +273,17 @@ def build_server(name, cfg):
     root = c.path(name).resolve()
     kind = cfg["software"]
     version = cfg["version"]
-    c.check(
-        re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version), "Select a release version."
-    )
+    args = _plan(kind, version)
+    if args is None:
+        c.check(
+            re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version),
+            "Select a release version.",
+        )
+        args = (
+            ["install", "server", version, "--download-server"]
+            if kind == "Quilt"
+            else ["--rev", version, "--compile", kind.upper(), "--nogui"]
+        )
     game = root / "game"
     with tempfile.TemporaryDirectory(dir=root) as folder:
         work = c.Path(folder)
@@ -243,7 +291,6 @@ def build_server(name, cfg):
         if kind == "Quilt":
             installer = get("https://meta.quiltmc.org/v3/versions/installer")[0]
             download(installer["url"], tool, "sha256", installer["hashes"]["sha256"])
-            args = ["install", "server", version, "--download-server"]
         else:
             c.check(
                 shutil.which("git") and shutil.which("javac"),
@@ -259,7 +306,6 @@ def build_server(name, cfg):
                 "sha256",
                 "6b3bf3238be93f5fbb34312cf3451e749247689aa1936d705c4531b5533e5a5f",
             )
-            args = ["--rev", version, "--compile", kind.upper(), "--nogui"]
         with (root / "installer.log").open("w") as log:
             result = subprocess.run(
                 ["java", "-jar", str(tool), *args],

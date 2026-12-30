@@ -1,7 +1,13 @@
-//! Read-only tools for the signed desktop. Newline-framed JSON on stdout.
+//! Desktop services and separate root-staged account transition. Newline-framed JSON on stdout.
 //! No server control, persistent credentials or listening sockets.
+mod account;
+mod activity;
 mod backup;
+mod desktop;
+mod device;
+mod files;
 mod monitor;
+mod server;
 use inotify::{EventMask, Inotify, WatchMask};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -178,8 +184,24 @@ fn watch_log(root: &Path) -> Result<()> {
     }
 }
 
+fn request(limit: u64) -> Result<serde_json::Value> {
+    let mut data = Vec::new();
+    io::stdin().lock().take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err("Oversized engine request".into());
+    }
+    Ok(serde_json::from_slice(&data)?)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "apply-account" {
+        // SAFETY: geteuid takes no pointers or arguments.
+        if unsafe { libc::geteuid() } != 0 {
+            return Err("Administrator required".into());
+        }
+        return account::apply();
+    }
     // A crashed GUI cannot leave an orphan watcher with no pipe reader.
     // SAFETY: prctl accepts integer signal values. No pointers are passed.
     unsafe {
@@ -199,12 +221,18 @@ fn main() -> Result<()> {
         [op] if op == "watch" => watch()?,
         [op, path] if op == "log" => watch_log(Path::new(path))?,
         [op, path] if op == "estimate" => send(&backup::estimate(Path::new(path))?.to_string())?,
-        _ => {
-            return Err(
-                "Expected version, states, watch, monitor, inventory PATH, log DIR or estimate DIR"
-                    .into(),
-            )
+        [area, op] => {
+            let action = op.to_str().ok_or("Invalid operation")?;
+            match area.to_str() {
+                Some("server") => server::run(action)?,
+                Some("device") => device::run(action)?,
+                Some("files") => files::run(action)?,
+                Some("desktop") => desktop::run(action)?,
+                Some("activity") => activity::run(action)?,
+                _ => return Err("Unknown engine service".into()),
+            }
         }
+        _ => return Err("Expected an ORYON engine command".into()),
     };
     Ok(())
 }

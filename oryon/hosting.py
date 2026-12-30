@@ -133,7 +133,25 @@ def players(port):
     return None
 
 
-def status():
+def _counts(ports):
+    """Ask for counts only. No addresses, MOTDs or player samples cross this boundary."""
+    for start in range(0, len(ports), 8):
+        batch = ports[start : start + 8]
+        counts = core.server_plan("players", ports=batch)
+        if (
+            isinstance(counts, list)
+            and len(counts) == len(batch)
+            and all(
+                count is None or type(count) is int and 0 <= count <= 1_000_000
+                for count in counts
+            )
+        ):
+            yield from counts
+        else:
+            yield from map(players, batch)
+
+
+def status(*, batch=False):
     profiles = []
     for name in core.names():
         try:
@@ -145,15 +163,19 @@ def status():
         states = core.states(profiles)
     except (ValueError, OSError, subprocess.SubprocessError):
         states = {}
+    rows = []
     for name in profiles:
         try:
             state = states.get(name, "Unavailable")
             cfg = core.config(name)
             port = cfg["port"]
-            count = players(port) if state == "Running" else None
-            yield name, state, count
+            rows.append((name, state, port))
         except (KeyError, ValueError, OSError, subprocess.SubprocessError, TypeError):
-            yield name, "Unavailable", None
+            rows.append((name, "Unavailable", None))
+    ports = [p for _, state, p in rows if state == "Running"]
+    counts = _counts(ports) if batch else map(players, ports)
+    for name, state, _ in rows:
+        yield name, state, next(counts) if state == "Running" else None
 
 
 def stop_servers():

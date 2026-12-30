@@ -60,6 +60,30 @@ def _query(*args, timeout):
     return None
 
 
+def request(area, action, payload, *, timeout=4.0):
+    """Single bounded request for read-only work. Never retry a mutation."""
+    cmd = executable()
+    if not cmd or area not in ("desktop", "device", "files", "server", "activity"):
+        return None
+    try:
+        data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+        limit = 16 * 1024 * 1024
+        if len(data) > limit:
+            return None
+        proc = subprocess.run(
+            [cmd, area, action],
+            input=data,
+            capture_output=True,
+            timeout=timeout,
+            check=True,
+        )
+        if len(proc.stdout) <= limit:
+            return json.loads(proc.stdout)
+    except (OSError, TypeError, ValueError, RecursionError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def states():
     try:
         return _states(_query("states", timeout=2))

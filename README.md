@@ -1,6 +1,8 @@
 # ORYON OS
 
-A lightweight, local-first Minecraft server manager and experimental Debian 13 desktop for x86-64 laptops. **[Desktop 0.8.5](P85.md)** is a signed update for existing P3 through 0.8.4 installations. Press **Ctrl+U** and select **Check GitHub releases** to upgrade in place.
+A lightweight, local-first Minecraft server manager and experimental Debian 13 desktop for x86-64 laptops. **[Desktop 0.9.9](P9.md)** is a signed update for existing P3 through 0.8.5 installations. Press **Ctrl+U**, select **Check GitHub releases**, choose **Update now** and restart the desktop.
+
+The Qt 6 desktop uses a bundled Rust engine for search, server planning, filesystem checks and device information. See the [upgrade guide and validation results](P9.md) before changing your Linux login name. Your login and boot settings stay as they are during the update.
 
 See the [Ubuntu Desktop comparison and persistent VM notes](DESKTOP.md). Use Ctrl+, for System Settings, Ctrl+U for Debian and ORYON updates, and Ctrl+B for the browser. Content provider keys belong in Server Manager → Preferences.
 

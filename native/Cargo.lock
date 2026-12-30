@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "oryon-engine"
-version = "0.8.5"
+version = "0.9.9"
 dependencies = [
  "inotify",
  "libc",

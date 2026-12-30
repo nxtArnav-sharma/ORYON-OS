@@ -10,6 +10,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# labwc also runs a copy as "python3 -IS media.py", outside the package.
+if __package__:
+    from . import native
+else:
+    native = None
+
 BACKLIGHT = Path("/sys/class/backlight")
 KEYS = {
     "XF86AudioRaiseVolume": "up",
@@ -61,8 +67,17 @@ def _mixer(mic=False):
 
 
 def _level(data):
-    match = re.search(r"\[(\d+)%\]", data)
-    return (int(match[1]) if match else None, "[off]" in data)
+    if native:
+        result = native.request("device", "level", data, timeout=0.25)
+        if (
+            isinstance(result, list)
+            and len(result) == 2
+            and type(result[1]) is bool
+            and (result[0] is None or type(result[0]) is int and 0 <= result[0] <= 100)
+        ):
+            return tuple(result)
+    levels = (int(p) for p in re.findall(r"\[([0-9]{1,3})%\]", data))
+    return next((n for n in levels if n <= 100), None), "[off]" in data
 
 
 def sound():
@@ -91,8 +106,22 @@ def audio(action):
     return _level(_run("amixer", *card, "set", control, *args))
 
 
-def brightness(delta=0):
-    """Use the active seat's login1 interface, including on P3 without brightnessctl."""
+def _backlight(delta):
+    if native and BACKLIGHT == Path("/sys/class/backlight"):
+        result = native.request("device", "backlight", delta, timeout=0.25)
+        if result == []:
+            raise RuntimeError("No laptop backlight detected.")
+        if (
+            isinstance(result, list)
+            and len(result) == 3
+            and isinstance(result[0], str)
+            and re.fullmatch(r"[\w][\w.:+-]*", result[0])
+            and type(result[1]) is int
+            and int(bool(delta)) <= result[1] < 2**32
+            and type(result[2]) is int
+            and 0 <= result[2] <= 100
+        ):
+            return result
     for device in sorted(
         BACKLIGHT.glob("*"), key=lambda p: (p.name.startswith("acpi_video"), p.name)
     ):
@@ -101,41 +130,48 @@ def brightness(delta=0):
             current = int((device / "brightness").read_text())
         except (OSError, ValueError):
             continue
-        if maximum < 1:
+        if maximum < 1 or not 0 <= current <= maximum:
             continue
         if delta:
             step = max(1, round(abs(delta) * maximum / 100))
             floor = max(1, round(maximum * 0.05))
             current = max(floor, min(maximum, current + (step if delta > 0 else -step)))
+        return device.name, current, round(current * 100 / maximum)
+    raise RuntimeError("No laptop backlight detected.")
+
+
+def brightness(delta=0):
+    """Compute a target first. Never retry a write through the engine."""
+    device, current, percent = _backlight(delta)
+    if delta:
+        try:
+            _run(
+                "busctl",
+                "--system",
+                "call",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1/session/self",
+                "org.freedesktop.login1.Session",
+                "SetBrightness",
+                "ssu",
+                "backlight",
+                device,
+                str(current),
+            )
+        except (OSError, RuntimeError) as exc:
             try:
                 _run(
-                    "busctl",
-                    "--system",
-                    "call",
-                    "org.freedesktop.login1",
-                    "/org/freedesktop/login1/session/self",
-                    "org.freedesktop.login1.Session",
-                    "SetBrightness",
-                    "ssu",
+                    "brightnessctl",
+                    "-c",
                     "backlight",
-                    device.name,
+                    "-d",
+                    device,
+                    "set",
                     str(current),
                 )
-            except (OSError, RuntimeError) as exc:
-                try:
-                    _run(
-                        "brightnessctl",
-                        "-c",
-                        "backlight",
-                        "-d",
-                        device.name,
-                        "set",
-                        str(current),
-                    )
-                except (OSError, RuntimeError):
-                    raise exc
-        return round(current * 100 / maximum)
-    raise RuntimeError("No laptop backlight detected.")
+            except (OSError, RuntimeError):
+                raise exc
+    return percent
 
 
 def _bindings(natural=False, tap=True, *, legacy=False, p5=False):

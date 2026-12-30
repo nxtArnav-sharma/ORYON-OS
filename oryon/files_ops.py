@@ -7,13 +7,14 @@ import re
 import shutil
 import stat
 import tempfile
+import zipfile
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from . import core, system, worlds
 
 ARCHIVES = (".tar.gz", ".tar.xz", ".tar.bz2", ".zip", ".rar", ".tgz", ".tar", ".7z")
-RESERVE = 256 * 1024**2
+RESERVE = worlds.RESERVE
 MAX_BYTES = 4 * 1024**3
 
 
@@ -51,45 +52,117 @@ def extract(source):
     )
     target = child(source.parent, source.name[: -len(suffix)])
     core.check(not os.path.lexists(target), "A folder with this name already exists.")
-    limit = min(
-        MAX_BYTES,
-        source.stat().st_size * 250,
-        shutil.disk_usage(source.parent).free - RESERVE,
-    )
-    total = count = 0
+    limit = min(MAX_BYTES, source.stat().st_size * 250)
     with tempfile.TemporaryDirectory(dir=source.parent, prefix=".oryon-") as temp:
         stage = Path(temp) / "files"
         stage.mkdir()
-        for count, (key, size, reader) in enumerate(worlds.entries(source), 1):
-            parts = PurePosixPath(key).parts
-            core.check(
-                parts
-                and len(parts) <= 32
-                and len(key) <= 1024
-                and key.isprintable()
-                and ".." not in parts
-                and not key.startswith("/")
-                and "\\" not in key
-                and ":" not in key,
-                "Unsafe archive path.",
-            )
-            core.check(
-                count <= 50000 and isinstance(size, int) and 0 <= size <= limit - total,
-                "Archive exceeds the space, file count or expansion limit.",
-            )
-            total += size
-            file = stage.joinpath(*parts)
-            file.parent.mkdir(parents=True, exist_ok=True)
-            with reader() as src, file.open("xb") as dst:
-                left = size
-                while left:
-                    data = src.read(min(left, 1024**2))
-                    core.check(0 < len(data) <= left, "Archive size mismatch.")
-                    dst.write(data)
-                    left -= len(data)
-                core.check(not src.read(1), "Invalid archive size.")
-        core.check(count, "Archive has no files.")
+        worlds.extract(source, stage, expansion_limit=limit)
         return unique_move(stage, target)
+
+
+def zip_preview(path):
+    """Inspect metadata only. Do not inflate archive members for a preview."""
+    info = path.lstat()
+    core.check(stat.S_ISREG(info.st_mode), "Choose a regular ZIP file.")
+    with zipfile.ZipFile(path) as archive:
+        members, size = worlds.zip_index(
+            archive, min(MAX_BYTES, info.st_size * 250), True
+        )
+        return len(members), size, [(m.filename, m.file_size) for m in members[:200]]
+
+
+@dataclass(frozen=True)
+class Matches:
+    paths: list[Path]
+    scanned: int
+    skipped: int
+    limited: bool
+
+
+def search(root, query, hidden=False):
+    """Search names only. Keep the same visit, depth and result limits in both paths."""
+    root = Path(root).absolute()
+    meta = root.lstat()
+    core.check(stat.S_ISDIR(meta.st_mode), "Choose an ordinary local folder.")
+    query = query.strip().lower()
+    core.check(0 < len(query) <= 256, "Enter a name of up to 256 characters.")
+    result = worlds._request(
+        "search", {"root": str(root), "query": query, "hidden": hidden}
+    )
+    if result is not None:
+        paths, scanned = result.get("paths"), result.get("scanned")
+        skipped, limited = result.get("skipped"), result.get("limited")
+        core.check(
+            isinstance(paths, list)
+            and len(paths) <= 200
+            and type(scanned) is int
+            and 0 <= scanned <= 50_000
+            and type(skipped) is int
+            and 0 <= skipped <= scanned + 1
+            and type(limited) is bool,
+            "Invalid search results.",
+        )
+        matches = []
+        for key in paths:
+            core.check(
+                isinstance(key, str) and key.isprintable(), "Invalid search result."
+            )
+            relative = Path(key)
+            core.check(
+                relative.parts
+                and not relative.anchor
+                and ".." not in relative.parts
+                and query in relative.name.lower()
+                and (
+                    hidden or not any(part.startswith(".") for part in relative.parts)
+                ),
+                "Invalid search result.",
+            )
+            matches.append(root / relative)
+        return Matches(sorted(matches), scanned, skipped, limited)
+
+    pending = [(root, 0)]
+    matches = []
+    scanned = skipped = 0
+    limited = False
+    while pending:
+        folder, depth = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if scanned == 50_000 or len(matches) == 200:
+                        return Matches(sorted(matches), scanned, skipped, True)
+                    scanned += 1
+                    if not hidden and entry.name.startswith("."):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        skipped += 1
+                        continue
+                    directory = stat.S_ISDIR(info.st_mode)
+                    if (
+                        not entry.name.isprintable()
+                        or (
+                            directory
+                            and os.name == "posix"
+                            and info.st_dev != meta.st_dev
+                        )
+                        or (os.name == "nt" and getattr(info, "st_reparse_tag", 0))
+                        or (not directory and not stat.S_ISREG(info.st_mode))
+                    ):
+                        skipped += 1
+                        continue
+                    if query in entry.name.lower():
+                        matches.append(Path(entry.path))
+                    if directory:
+                        if depth < 31:
+                            pending.append((Path(entry.path), depth + 1))
+                        else:
+                            limited = True
+        except OSError:
+            skipped += 1
+    return Matches(sorted(matches), scanned, skipped, limited)
 
 
 def copy(source, folder):
@@ -179,6 +252,22 @@ def devices():
         )
     )
     rows = []
+    result = worlds._request("volumes", data)
+    if result is not None:
+        core.check(isinstance(result.get("volumes"), list), "Invalid USB device list.")
+        for row in result["volumes"]:
+            core.check(
+                isinstance(row, list)
+                and len(row) == 5
+                and all(isinstance(x, str) for x in row)
+                and re.fullmatch(r"/dev/sd[a-z]+[0-9]*", row[0])
+                and row[1]
+                and (not row[3] or row[3].startswith(("/media/", "/run/media/")))
+                and (not row[4] or re.fullmatch(r"/dev/sd[a-z]+", row[4])),
+                "Invalid USB volume.",
+            )
+            rows.append(Volume(*row))
+        return rows
     for disk in data["blockdevices"]:
         if disk.get("tran") != "usb" or disk.get("type") != "disk":
             continue

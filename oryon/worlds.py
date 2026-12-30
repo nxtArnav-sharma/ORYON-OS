@@ -8,10 +8,75 @@ import tarfile
 import tempfile
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from itertools import pairwise
+from pathlib import Path, PurePosixPath
 
 from . import core as c
-from . import events
+from . import events, native
+
+RESERVE = 256 * 1024**2
+MAX_FILES = 150_000
+
+
+def _request(action, payload):
+    """An explicit engine rejection must never be retried with a different reader."""
+    result = native.request("files", action, payload, timeout=30)
+    if result is not None:
+        c.check(isinstance(result, dict), "Invalid file engine response.")
+        if "error" in result:
+            raise ValueError(str(result["error"])[:600])
+    return result
+
+
+def _member(key, general=False):
+    path = PurePosixPath(key)
+    c.check(
+        path.parts
+        and not path.anchor
+        and ".." not in path.parts
+        and "\x00" not in key
+        and "\\" not in key
+        and ":" not in key
+        and (
+            not general
+            or (len(path.parts) <= 32 and len(key) <= 1024 and key.isprintable())
+        ),
+        "Unsafe archive path.",
+    )
+    return path
+
+
+def _plan(world):
+    """Resolve the complete world before opening a backup on the destination."""
+    plan = _request("backup", {"root": str(world.absolute())})
+    if plan is not None:
+        rows, required = plan.get("files"), plan.get("required")
+        c.check(
+            isinstance(rows, list)
+            and len(rows) <= MAX_FILES
+            and type(required) is int
+            and required >= RESERVE,
+            "Invalid backup plan.",
+        )
+        return rows, required
+
+    def fail(err):
+        raise err
+
+    rows, required = [], RESERVE
+    for base, dirs, files in os.walk(world, onerror=fail):
+        for entry in dirs + files:
+            path = Path(base) / entry
+            meta = path.lstat()
+            if stat.S_ISDIR(meta.st_mode):
+                continue
+            c.check(
+                stat.S_ISREG(meta.st_mode), "World contains a link or special file."
+            )
+            c.check(len(rows) < MAX_FILES, "Too many world files.")
+            rows.append((path.relative_to(world).as_posix(), meta.st_size))
+            required += meta.st_size + meta.st_size // 100 + 1024
+    return sorted(rows), required
 
 
 @events.record("backup")
@@ -24,7 +89,9 @@ def _backup(name):
     c.stopped(name)
     world = c.path(name) / "game/world"
     c.check(
-        (world / "level.dat").is_file() and not world.is_symlink(),
+        not world.parent.is_symlink()
+        and not world.is_symlink()
+        and (world / "level.dat").is_file(),
         "No default world found.",
     )
     c.check(
@@ -32,44 +99,98 @@ def _backup(name):
         "Split dimensions need a full server backup. This preview supports single-folder worlds.",
     )
     dest = c.BACKUPS / name
+    c.check(
+        not dest.resolve().is_relative_to(world.resolve()),
+        "Choose storage outside the world.",
+    )
+    rows, required = _plan(world)
     dest.mkdir(parents=True, exist_ok=True)
+    c.check(
+        shutil.disk_usage(dest).free >= required,
+        "Not enough free space for a verified backup.",
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     out = dest / f"{name}-{stamp}.zip"
-    partial = out.with_suffix(".partial")
-    try:
+    with tempfile.TemporaryDirectory(dir=dest) as directory:
+        partial = Path(directory) / "world.zip"
         with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
-
-            def fail(err):
-                raise err
-
-            for base, dirs, files in os.walk(world, onerror=fail):
-                for entry in dirs + files:
-                    f = Path(base) / entry
-                    c.check(not f.is_symlink(), "World contains a link.")
-                    if f.is_dir():
-                        continue
-                    c.check(f.is_file(), "World contains a special file.")
-                    z.write(f, f.relative_to(world.parent))
+            resolved = world.resolve(strict=True)
+            for key, size in rows:
+                relative = _member(Path(key).as_posix())
+                file = world / relative
+                meta = file.lstat()
+                c.check(
+                    stat.S_ISREG(meta.st_mode)
+                    and meta.st_size == size
+                    and file.resolve(strict=True) == resolved / relative,
+                    "World changed during backup.",
+                )
+                z.write(file, Path("world") / relative)
         with zipfile.ZipFile(partial) as z:
             c.check(
-                z.testzip() is None and "world/level.dat" in z.namelist(),
+                z.testzip() is None
+                and "world/level.dat" in z.namelist()
+                and len(set(z.namelist())) == len(rows),
                 "Could not verify backup.",
             )
-        partial.replace(out)
-    finally:
-        partial.unlink(missing_ok=True)
+        c.stopped(name)
+        from .files_ops import unique_move
+
+        unique_move(partial, out)
     return out
 
 
-def entries(source):
+def zip_index(z, limit, general):
+    """Check ZIP names, sizes and file/folder collisions without opening member data."""
+    members = []
+    maximum = 50_000 if general else MAX_FILES
+    for item in z.infolist():
+        kind = stat.S_IFMT(item.external_attr >> 16)
+        c.check(
+            kind in (0, stat.S_IFREG, stat.S_IFDIR),
+            "Archive contains a link or special file.",
+        )
+        c.check(item.orig_filename == item.filename, "Unsafe archive path.")
+        if not item.is_dir():
+            c.check(
+                kind != stat.S_IFDIR and len(members) < maximum,
+                "Invalid archive file count.",
+            )
+            members.append(item)
+    c.check(members, "Archive has no files.")
+    result = _request(
+        "archive",
+        {
+            "files": [(m.filename, m.file_size) for m in members],
+            "general": general,
+            "limit": max(0, limit),
+        },
+    )
+    if result is None:
+        names = sorted(_member(m.filename, general) for m in members)
+        for first, second in pairwise(names):
+            c.check(first != second, "Duplicate archive name.")
+            c.check(
+                not second.is_relative_to(first),
+                "A file conflicts with an archive folder.",
+            )
+        total = sum(m.file_size for m in members)
+    else:
+        total = result.get("bytes")
+        c.check(
+            result.get("count") == len(members) and type(total) is int and total >= 0,
+            "Invalid archive index.",
+        )
+    c.check(total <= limit, "Archive exceeds the space or expansion limit.")
+    return members, total
+
+
+def entries(source, *, limit=2**64 - 1, general=False):
     if zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as z:
-            for m in z.infolist():
-                c.check(
-                    not stat.S_ISLNK(m.external_attr >> 16), "Archive contains a link."
-                )
-                if not m.is_dir():
-                    yield m.filename, m.file_size, lambda m=m: z.open(m)
+            members, _ = zip_index(z, limit, general)
+            for m in members:
+                yield m.filename, m.file_size, lambda m=m: z.open(m)
     elif str(source).lower().endswith((".rar", ".7z")):
         from contextlib import nullcontext
 
@@ -110,17 +231,32 @@ def restore(name, source):
     c.stopped(name)
     game = c.path(name) / "game"
     live = game / "world"
-    c.check(not live.is_symlink(), "Linked worlds are unsupported.")
+    c.check(
+        not game.is_symlink() and not live.is_symlink(),
+        "Linked worlds are unsupported.",
+    )
     with tempfile.TemporaryDirectory(dir=game.parent) as d:
         temp = Path(d)
         stage = temp / "incoming"
         stage.mkdir()
         extract(source, stage)
-        levels = [
-            f for f in stage.rglob("level.dat") if f.is_file() and f.stat().st_size
-        ]
-        c.check(len(levels) == 1, "Expected a single world with a nonempty level.dat.")
-        with gzip.open(levels[0]) as level:
+        result = _request("restore", {"root": str(stage.absolute())})
+        if result is None:
+            levels = [
+                f for f in stage.rglob("level.dat") if f.is_file() and f.stat().st_size
+            ]
+            c.check(
+                len(levels) == 1, "Expected a single world with a nonempty level.dat."
+            )
+            metadata = levels[0]
+        else:
+            key = result.get("level")
+            c.check(
+                isinstance(key, str) and Path(key).name == "level.dat",
+                "Invalid world metadata path.",
+            )
+            metadata = stage / _member(Path(key).as_posix())
+        with gzip.open(metadata) as level:
             c.check(level.read(3) == b"\x0a\x00\x00", "Expected Java world NBT.")
             # Read through the gzip trailer to catch CRC errors with bounded memory.
             for _ in range(257):
@@ -128,7 +264,7 @@ def restore(name, source):
                     break
             else:
                 raise ValueError("World metadata exceeds 16 MiB.")
-        incoming = levels[0].parent
+        incoming = metadata.parent
         previous = None
         if live.exists():
             previous = _backup(name)
@@ -145,28 +281,33 @@ def restore(name, source):
         return previous
 
 
-def extract(source, stage):
-    for count, (key, size, reader) in enumerate(entries(source), 1):
-        parts = Path(key).parts
+def extract(source, stage, *, expansion_limit=None):
+    """Stream into a private stage. Check again at write time for every codec."""
+    general = expansion_limit is not None
+    limit = shutil.disk_usage(stage).free - RESERVE
+    if general:
+        limit = min(limit, expansion_limit)
+    total = count = 0
+    for count, (key, size, reader) in enumerate(
+        entries(source, limit=limit, general=general), 1
+    ):
+        relative = _member(key, general)
         c.check(
-            parts
-            and not Path(key).anchor
-            and ".." not in parts
-            and "\\" not in key
-            and ":" not in key
-            and count <= 150000,
-            "Unsafe archive.",
+            count <= (50_000 if general else MAX_FILES)
+            and type(size) is int
+            and 0 <= size <= limit - total,
+            "Archive exceeds the space, file count or expansion limit.",
         )
-        c.check(
-            0 <= size < shutil.disk_usage(stage).free - 256 * 1024**2, "Low disk space."
-        )
-        f = stage / key
+        total += size
+        c.check(size < shutil.disk_usage(stage).free - RESERVE, "Low disk space.")
+        f = stage / relative
         f.parent.mkdir(parents=True, exist_ok=True)
         with reader() as r, f.open("xb") as w:
             remaining = size
             while remaining:
                 data = r.read(min(remaining, 1024**2))
-                c.check(data, "Incomplete archive.")
+                c.check(0 < len(data) <= remaining, "Archive size mismatch.")
                 w.write(data)
                 remaining -= len(data)
             c.check(not r.read(1), "Invalid archive size.")
+    c.check(count, "Archive has no files.")

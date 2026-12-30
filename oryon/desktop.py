@@ -229,6 +229,7 @@ class Window(ManagerTools, Shell):
         if self.job is not None:
             return
         self.setEnabled(False)
+        self.window.setEnabled(False)
         self.caption.setText("Working…")
         self.busy.setGeometry(0, 35, self.window.width(), 4)
         self.busy.raise_()
@@ -244,6 +245,7 @@ class Window(ManagerTools, Shell):
 
     def finish(self):
         self.setEnabled(True)
+        self.window.setEnabled(True)
         self.busy.hide()
         self.caption.setText("Server Manager")
         value, error = self.result
@@ -574,21 +576,181 @@ class Window(ManagerTools, Shell):
                 )
 
     def content_view(self, layout, n):
-        source = combo(["Mods & plugins", "Datapacks", "CurseForge"])
-        if c.config(n)["software"] in ("Vanilla", "Snapshots"):
-            source.setCurrentIndex(1)
+        from PySide6.QtWidgets import QButtonGroup, QListWidgetItem, QStackedWidget
+        from .curseforge import LOADERS
+
+        cfg = c.config(n)
+        software, version = cfg["software"], cfg["version"]
+        vanilla = software in ("Vanilla", "Snapshots")
+        supports_mods = software in LOADERS
+        kind = combo(
+            ([] if vanilla else ["Mods" if supports_mods else "Plugins"])
+            + ["Datapacks"]
+        )
+        kind.setAccessibleName("Content type")
         query = QLineEdit()
-        query.setPlaceholderText("Search compatible Modrinth projects")
+        query.setClearButtonEnabled(True)
+        query.setAccessibleName("Find projects")
         results = QListWidget()
-        results.setMinimumHeight(158)
-        results.items = []
-        mode = combo(["Discover", "Installed"])
-        status = label("Search Modrinth to find compatible releases.", "hint")
+        results.setAccessibleName("Projects")
+        results.setMinimumHeight(142)
+        empty = label("", "hint")
+        empty.setWordWrap(True)
+        empty.setAlignment(Qt.AlignCenter)
+        pages = QStackedWidget()
+        pages.addWidget(empty)
+        pages.addWidget(results)
+        tabs = QButtonGroup(pages)
+        choices = []
+        for i, title in enumerate((*c.PROVIDERS, "Installed")):
+            button = QPushButton(title)
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            tabs.addButton(button, i)
+            choices.append(button)
+        choices[0].setChecked(True)
+        status = label("", "hint")
+        library = {}
+
+        def selected():
+            item = results.currentItem()
+            return item.data(Qt.UserRole) if item else None
+
+        def selection():
+            pid = selected()
+            link.setEnabled(bool(pid))
+            remove_button.setEnabled(pid in library)
+            review_button.setEnabled(bool(pid))
+            review_button.setText(
+                "Review update" if pid in library else "Review install"
+            )
+
+        def display(rows):
+            results.clear()
+            local = tabs.checkedId() == 2
+            for title, pid in rows:
+                record = library.get(pid)
+                text = title
+                if record:
+                    source = "CurseForge" if pid.startswith("cf-") else "Modrinth"
+                    text += (
+                        "    ·    "
+                        + (source if local else "Installed")
+                        + "  "
+                        + str(record["version"])
+                    )
+                item = QListWidgetItem(icon("check" if record else "package"), text)
+                item.setData(Qt.UserRole, pid)
+                item.setToolTip(text)
+                results.addItem(item)
+            pages.setCurrentWidget(results if rows else empty)
+            if rows:
+                results.setCurrentRow(0)
+            else:
+                empty.setText(
+                    "No managed projects yet. Choose a provider to find compatible releases."
+                    if local and not library
+                    else "No matches. Try a shorter search or a different content type."
+                )
+            selection()
+
+        def search():
+            text = query.text().strip()
+            if tabs.checkedId() == 2:
+                display(
+                    [
+                        (v["name"], pid)
+                        for pid, v in library.items()
+                        if text.casefold() in v["name"].casefold()
+                    ]
+                )
+                return
+            if not submit.isEnabled():
+                return
+            provider = c.PROVIDERS[tabs.checkedId()]
+            content_type = "Mods" if provider == "CurseForge" else kind.currentText()
+            self.work(lambda: network.search(n, text, provider, content_type), display)
+
+        def reset():
+            local = tabs.checkedId() == 2
+            curse = tabs.checkedId() == 1
+            blocked = curse and not supports_mods
+            query.setPlaceholderText(
+                "Filter installed projects"
+                if local
+                else "Search " + c.PROVIDERS[tabs.checkedId()]
+            )
+            query.setEnabled(not blocked)
+            submit.setVisible(not local)
+            submit.setEnabled(not blocked)
+            kind.setVisible(not local and not curse and not vanilla)
+            remove_button.setVisible(local)
+            choices[2].setText(f"Installed  ({len(library)})")
+            if local:
+                status.setText(
+                    "Managed projects only. Stop the server before updating or removing files."
+                )
+                search()
+            else:
+                display([])
+                if blocked:
+                    empty.setText(
+                        "CurseForge mods require Forge, NeoForge, Fabric or Quilt."
+                    )
+                elif curse:
+                    empty.setText(
+                        "Search for mods with an approved CurseForge key. Check server support on the project page."
+                    )
+                else:
+                    empty.setText(
+                        f"Search Modrinth for {kind.currentText().lower()} compatible with {software} {version}."
+                    )
+                status.setText(
+                    "Only files approved for distribution are listed."
+                    if curse
+                    else "Public search works without a token. Stop the server before installing."
+                )
+            query.setFocus()
+
+        def reload_library():
+            try:
+                records = content.installed(n)
+                c.check(
+                    isinstance(records, dict)
+                    and all(
+                        isinstance(v, dict)
+                        and isinstance(v.get("name"), str)
+                        and "version" in v
+                        and "folder" in v
+                        for v in records.values()
+                    ),
+                    "Invalid content index.",
+                )
+            except (ValueError, OSError):
+                empty.setText(
+                    "Could not read the content index. Check modrinth.json in this server profile."
+                )
+                pages.setCurrentWidget(empty)
+                for w in [
+                    *choices,
+                    kind,
+                    query,
+                    submit,
+                    review_button,
+                    remove_button,
+                    link,
+                ]:
+                    w.setEnabled(False)
+                return
+            library.clear()
+            library.update(records)
+            reset()
 
         def remove():
-            if results.currentRow() < 0:
+            pid = selected()
+            if pid not in library:
                 return
-            title, pid = results.items[results.currentRow()]
+            title = library[pid]["name"]
             if (
                 QMessageBox.question(
                     self,
@@ -597,125 +759,75 @@ class Window(ManagerTools, Shell):
                 )
                 == QMessageBox.Yes
             ):
-                self.work(lambda: content.remove(n, pid), lambda _: search())
+                self.work(lambda: content.remove(n, pid), lambda _: reload_library())
 
-        remove_button = btn("Remove", remove)
-        remove_button.hide()
-
-        def display(rows):
-            results.clear()
-            results.items = rows
-            results.addItems([title for title, _ in rows])
+        def installed(count):
+            choices[2].setChecked(True)
+            query.clear()
+            reload_library()
             status.setText(
-                f"{len(rows)} results   ·   "
-                + (
-                    "Installed"
-                    if mode.currentIndex()
-                    else "CurseForge"
-                    if source.currentIndex() == 2
-                    else "Modrinth"
-                )
-                + "   ·   "
-                + c.config(n)["version"]
+                f"Installed {count} files. Start the server to load changes."
+                if count
+                else "The selected files are already installed."
             )
-            if rows:
-                results.setCurrentRow(0)
-
-        def search():
-            if mode.currentIndex():
-                display(
-                    [
-                        (item["name"] + "    ·    " + item["version"], pid)
-                        for pid, item in content.installed(n).items()
-                    ]
-                )
-            else:
-                text = query.text()
-                k = source.currentText()
-                self.work(
-                    lambda: network.search(
-                        n, text, "CurseForge" if k == "CurseForge" else "Modrinth", k
-                    ),
-                    display,
-                )
 
         def review(plan):
-            details = "\n".join(
-                i["name"] + "   ·   " + i["version"] for i in plan.values()
-            )
-            if (
-                QMessageBox.question(
-                    self,
-                    "Install on " + n,
-                    "Install these files? Only install trusted projects.\n\n" + details,
-                )
-                == QMessageBox.Yes
-            ):
-                self.work(
-                    lambda: content.apply(n, plan),
-                    lambda count: (
-                        status.setText(
-                            f"{count} files installed. Start the server to load changes."
-                        ),
-                        results.clear(),
-                    ),
-                )
+            if self.review_content(n, plan, library):
+                self.work(lambda: content.apply(n, plan), installed)
 
         def install():
-            if results.currentRow() < 0:
+            pid = selected()
+            if not pid:
                 return
-            pid = results.items[results.currentRow()][1]
-            k = source.currentText()
-            if mode.currentIndex():
-                k = (
+            if tabs.checkedId() == 2:
+                content_type = (
                     "Datapacks"
-                    if content.installed(n)[pid]["folder"] == "world/datapacks"
+                    if library[pid]["folder"] == "world/datapacks"
                     else "Automatic"
                 )
-            self.work(lambda: content.plan(n, pid, k), review)
-
-        def reset():
-            results.clear()
-            remove_button.setVisible(bool(mode.currentIndex()))
-            source.setVisible(not mode.currentIndex())
-            query.setVisible(not mode.currentIndex())
-            provider = "CurseForge" if source.currentIndex() == 2 else "Modrinth"
-            query.setPlaceholderText("Search " + provider)
-            status.setText(
-                "Check server support before installing CurseForge mods."
-                if provider == "CurseForge"
-                else "Search Modrinth to find compatible releases."
-            )
-            if mode.currentIndex():
-                search()
+            else:
+                content_type = kind.currentText()
+            self.work(lambda: content.plan(n, pid, content_type), review)
 
         def project():
-            if results.currentRow() >= 0:
-                pid = results.items[results.currentRow()][1]
+            pid = selected()
+            if pid:
                 self.browser(
                     "https://www.curseforge.com/projects/" + pid[3:]
                     if pid.startswith("cf-")
                     else "https://modrinth.com/project/" + pid
                 )
 
+        def change_tab():
+            query.clear()
+            reset()
+
+        submit = btn("Search", search)
+        link = btn("Project page", project)
+        remove_button = btn("Remove", remove)
+        review_button = btn("Review install", install, "primary")
         query.returnPressed.connect(search)
-        mode.currentIndexChanged.connect(reset)
-        source.currentIndexChanged.connect(reset)
+        query.textChanged.connect(lambda _: search() if tabs.checkedId() == 2 else None)
+        tabs.idClicked.connect(change_tab)
+        kind.currentIndexChanged.connect(reset)
+        results.currentRowChanged.connect(selection)
         results.itemDoubleClicked.connect(lambda _: install())
-        layout.addLayout(row(mode, source, query, btn("Search", search)))
-        layout.addWidget(results, 1)
+        layout.addLayout(
+            row(*choices, None, label(f"{software}  ·  {version}", "caption"))
+        )
+        layout.addLayout(row(kind, query, submit))
+        layout.addWidget(pages, 1)
         layout.addWidget(status)
         layout.addLayout(
             row(
-                btn(
-                    "Project page",
-                    project,
-                ),
+                link,
+                btn("Providers", lambda: self.navigate("Preferences")),
                 None,
                 remove_button,
-                btn("Review install or update", install, "primary"),
+                review_button,
             )
         )
+        reload_library()
 
     def showpage(self, key):
         if key in system.SECTIONS:

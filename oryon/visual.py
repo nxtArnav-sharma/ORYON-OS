@@ -304,6 +304,7 @@ class DockIcon(QPushButton):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        p.scale(self.width() / 56, self.height() / 62)
         if self.property("active"):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor("#eef1ff"))

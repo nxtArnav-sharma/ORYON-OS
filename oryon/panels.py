@@ -5,6 +5,7 @@ import time
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QDialog,
     QHBoxLayout,
@@ -97,17 +98,41 @@ def pick(dialog, rows, activate):
 
 def notifications(owner):
     dialog, layout, rows = panel(owner, "Notifications", time.strftime("%A, %d %B"))
-    snapshot = events.read()
-    if snapshot:
-        for kind, subject, stamp, count in snapshot:
+    snapshot = events.snapshot()
+    groups = events.groups(snapshot)
+    filters = QHBoxLayout()
+    tabs = QButtonGroup(dialog)
+    for i, name in enumerate(events.FILTERS):
+        chip = QPushButton(name)
+        chip.setCheckable(True)
+        chip.setAutoDefault(False)
+        chip.setChecked(i == 0)
+        chip.setAccessibleName(f"{name}, {len(groups[name])} notifications")
+        chip.setStyleSheet(
+            f"QPushButton {{padding:5px 8px;}} QPushButton:checked {{background:{appearance.Theme().accent};color:white;}}"
+        )
+        tabs.addButton(chip, i)
+        filters.addWidget(chip)
+    layout.insertLayout(layout.indexOf(rows), filters)
+    visible = []
+
+    def choose_group(i):
+        rows.clear()
+        visible[:] = [snapshot[j] for j in groups[events.FILTERS[i]]]
+        for kind, subject, stamp, count in visible:
             title, target, symbol = events.KINDS[kind]
             if count > 1:
                 title += f"  ×{count}"
             when = time.strftime("%d %b   %H:%M", time.localtime(stamp))
             detail = "   ·   ".join(x for x in (subject, target, when) if x)
             item(rows, symbol, title, detail, [target, subject])
-    else:
-        item(rows, "archive", "All caught up", "No recent notifications", None)
+        if not visible:
+            item(rows, "archive", "All caught up", "No notifications here", None)
+        rows.setCurrentRow(0)
+        clear.setEnabled(bool(visible))
+        clear.setText("Clear history" if i == 0 else "Clear visible")
+
+    tabs.idClicked.connect(choose_group)
     footer = QHBoxLayout()
     quiet = QCheckBox("Quiet mode")
     quiet.setChecked(updates.flag("quiet"))
@@ -119,16 +144,13 @@ def notifications(owner):
     clear = QPushButton("Clear history")
     clear.setAutoDefault(False)
     clear.setEnabled(bool(snapshot))
-    clear.clicked.connect(lambda: (events.clear(snapshot), dialog.reject()))
+    clear.clicked.connect(lambda: (events.clear(visible), dialog.reject()))
+    choose_group(0)
     footer.addWidget(clear)
     layout.addLayout(footer)
     hint = QLabel("Quiet mode keeps critical alerts visible.")
     hint.setObjectName("hint")
     layout.addWidget(hint)
-    try:
-        updates.atomic(updates.SETTINGS / "activity-seen", "1")
-    except OSError:
-        pass
 
     def activate(pair):
         key, subject = pair
@@ -145,10 +167,14 @@ def dock_settings(owner, parent=None):
     dialog, layout, rows = panel(
         parent or owner,
         "Dock",
-        "Choose shortcuts. All apps remain available in search.",
+        "Drag to reorder or use Alt+Up and Alt+Down. Uncheck to hide.",
     )
     rows.setSelectionMode(QListWidget.SingleSelection)
-    for key, title, *_ in owner.apps:
+    rows.setDragDropMode(QListWidget.InternalMove)
+    rows.setDefaultDropAction(Qt.MoveAction)
+    labels = {key: title for key, title, *_ in owner.apps}
+    for key in owner.dock_order:
+        title = labels[key]
         row = QListWidgetItem(app_icon(key), title)
         row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
         row.setCheckState(
@@ -156,6 +182,39 @@ def dock_settings(owner, parent=None):
         )
         row.setData(Qt.UserRole, key)
         rows.addItem(row)
+
+    def move(step):
+        old = rows.currentRow()
+        if 0 <= old + step < rows.count() and old >= 0:
+            rows.insertItem(old + step, rows.takeItem(old))
+            rows.setCurrentRow(old + step)
+            rows.setFocus()
+
+    def reset():
+        for i, key in enumerate(owner.default_order):
+            idx = next(
+                j for j in range(rows.count()) if rows.item(j).data(Qt.UserRole) == key
+            )
+            rows.insertItem(i, rows.takeItem(idx))
+            rows.item(i).setCheckState(Qt.Checked)
+        rows.setCurrentRow(0)
+
+    tools = QHBoxLayout()
+    for text, action in (
+        ("Move left", lambda: move(-1)),
+        ("Move right", lambda: move(1)),
+        ("Reset order", reset),
+    ):
+        button = QPushButton(text)
+        button.setAutoDefault(False)
+        button.clicked.connect(action)
+        tools.addWidget(button)
+    layout.addLayout(tools)
+    QShortcut(QKeySequence("Alt+Up"), dialog, activated=lambda: move(-1))
+    QShortcut(QKeySequence("Alt+Down"), dialog, activated=lambda: move(1))
+    compact = QCheckBox("Compact icons")
+    compact.setChecked(updates.flag("compact-dock"))
+    layout.addWidget(compact)
     magnify = QCheckBox("Magnify icons on hover")
     magnify.setChecked(not updates.flag("no-magnify"))
     magnify.setEnabled(not updates.flag("reduced-motion"))
@@ -179,6 +238,11 @@ def dock_settings(owner, parent=None):
             updates.flag(
                 "unpinned-" + row.data(Qt.UserRole), row.checkState() == Qt.Unchecked
             )
+        updates.atomic(
+            updates.SETTINGS / "dock-order",
+            " ".join(rows.item(i).data(Qt.UserRole) for i in range(rows.count())),
+        )
+        updates.flag("compact-dock", compact.isChecked())
         updates.flag("no-magnify", not magnify.isChecked())
         updates.flag("dock-autohide", auto.isChecked())
         owner.apply_dock()

@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QSlider,
@@ -310,12 +311,12 @@ class ControlCenter:
                     if networks:
                         choices = combo([])
                         choices.setAccessibleName("Available Wi-Fi networks")
-                        for active, power, ssid, security, address in networks:
-                            choices.addItem(
-                                f"{'Connected · ' if active else ''}{ssid}   ·   {power}%   ·   {security}",
-                                address,
-                            )
                         choices.setMinimumWidth(0)
+                        search = QLineEdit()
+                        search.setClearButtonEnabled(True)
+                        search.setAccessibleName("Filter Wi-Fi networks")
+                        search.setPlaceholderText("Filter by network name")
+                        wifi_box.addWidget(search)
                         wifi_box.addWidget(choices)
                         wifi_box.addWidget(
                             label(
@@ -326,6 +327,8 @@ class ControlCenter:
 
                         def connect():
                             address = choices.currentData()
+                            if not address:
+                                return
                             self.access_points = None
                             self.admin(
                                 "Join Wi-Fi",
@@ -339,7 +342,26 @@ class ControlCenter:
                                 ],
                             )
 
-                        wifi_box.addWidget(btn("Connect", connect, "primary"))
+                        join = btn("Connect", connect, "primary")
+                        wifi_box.addWidget(join)
+
+                        def filter_networks(text):
+                            choices.clear()
+                            query = text.strip().casefold()
+                            for active, signal, ssid, security, address in networks:
+                                if query in ssid.casefold():
+                                    choices.addItem(
+                                        f"{'Connected · ' if active else ''}{ssid}   ·   {signal}%   ·   {security}",
+                                        address,
+                                    )
+                            choices.setEnabled(bool(choices.count()))
+                            choices.setPlaceholderText("No matching networks")
+                            if choices.count():
+                                choices.setCurrentIndex(0)
+                            join.setEnabled(bool(choices.count()))
+
+                        search.textChanged.connect(filter_networks)
+                        filter_networks("")
                     elif networks == []:
                         wifi_box.addWidget(
                             label(
@@ -539,13 +561,7 @@ class ControlCenter:
                     )
                 )
         elif key == "Power":
-            laptop.power(self, card)
-            batteries = list(Path("/sys/class/power_supply").glob("BAT*/capacity"))
-            card(
-                "Power supply",
-                ", ".join(b.read_text().strip() + "% battery" for b in batteries)
-                or "No battery reported by this system.",
-            )
+            batteries = laptop.power(self, card)
 
             sensors = host.health()
             if sensors:
@@ -619,6 +635,41 @@ class ControlCenter:
                 meter.setValue(round(disk.used * 100 / disk.total))
                 box.addWidget(meter)
             note("System and home may share the same volume.")
+
+            def cleaned(size):
+                self.showpage("Storage")
+                QMessageBox.information(
+                    self,
+                    "Storage",
+                    f"Removed {size / 2**20:.1f} MiB of old desktop updates.",
+                )
+
+            def review(plan):
+                if not plan:
+                    QMessageBox.information(
+                        self, "Storage", "No unused signed desktop updates found."
+                    )
+                    return
+                size = updates.reclaim_size(plan)
+                if (
+                    QMessageBox.question(
+                        self,
+                        "Remove old desktop updates?",
+                        f"Permanently remove {size / 2**20:.1f} MiB of updates and their cached engines?\n\n"
+                        + ", ".join(plan)
+                        + "\n\nThe running desktop, selected update and rollback version will stay.",
+                        QMessageBox.Yes | QMessageBox.Cancel,
+                        QMessageBox.Cancel,
+                    )
+                    == QMessageBox.Yes
+                ):
+                    self.work(lambda: updates.reclaim(plan), cleaned)
+
+            card(
+                "Old desktop updates",
+                "Review unused signed versions and their cached engines. Server data and backups stay untouched.",
+                btn("Review storage", lambda: self.work(updates.reclaimable, review)),
+            )
             layout.addLayout(
                 row(
                     btn("Home folder", lambda: self.files(Path.home())),

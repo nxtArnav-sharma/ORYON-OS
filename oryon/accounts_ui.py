@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from . import accounts, pin
 
@@ -20,6 +20,7 @@ def administrator():
 
 
 ACTIONS = {
+    "cancelrename": ("Cancel login change", "Keep your current Linux username?"),
     "quietboot": (
         "Quiet startup",
         "Review a new boot menu for the separate ORYONBOOT partition? This saves the original menu and keeps the EFI compatibility option. Press Esc during the two-second countdown to see recovery options. Confirm in Terminal to write changes.",
@@ -93,6 +94,36 @@ def request(panel, action):
         QMessageBox.warning(panel, title, str(error))
 
 
+def rename(panel):
+    import getpass
+
+    new, ok = QInputDialog.getText(
+        panel,
+        "Change login name",
+        f"Current login   {getpass.getuser()}\nEnter a new lowercase username. Your existing home folder keeps its path.",
+    )
+    if not ok:
+        return
+    if not accounts.valid_login(new) or new == getpass.getuser():
+        QMessageBox.warning(
+            panel,
+            "Login name",
+            "Start with a lowercase letter. Use up to 31 letters, digits, hyphens or underscores. Choose a different name.",
+        )
+        return
+    if (
+        QMessageBox.question(
+            panel,
+            "Change login name",
+            f"Sign in as {new} at next startup? Save work and back up important files first. Your password stays the same. Services tied to your old username may need updating. Confirm the name in Terminal.",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        == QMessageBox.Yes
+    ):
+        panel.admin("Change login name", [*pin.command("rename"), new])
+
+
 def settings(panel, card, btn):
     def button(action):
         return btn(ACTIONS[action][0] + "…", lambda: request(panel, action))
@@ -139,6 +170,18 @@ def settings(panel, card, btn):
                 button("restoreboot"),
             )
         configured = accounts.OVERRIDE.is_file()
+        if accounts.UNIT_FILE.is_file():
+            card(
+                "Login change scheduled",
+                "Restart to apply the new login before signing in. Cancel here before restarting.",
+                button("cancelrename"),
+            )
+        elif not configured:
+            card(
+                "Linux username",
+                "Change your sign-in name at next startup. The existing home folder and server paths stay in place.",
+                btn("Change login name…", lambda: rename(panel)),
+            )
         card(
             "Startup login · Preview",
             "Graphical login is configured for next boot. Sign in with your account password."

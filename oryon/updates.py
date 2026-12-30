@@ -8,7 +8,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import VERSION, core
+from . import VERSION, core, native
 from . import network as net
 
 ROOT = Path.home() / ".local/share/oryon/updates"
@@ -30,11 +30,16 @@ def _transaction():
         yield
 
 
-def _newer(version):
+def _active():
     active = ROOT / "active"
     current = active.read_text().strip() if active.is_file() else VERSION
     if not re.fullmatch(r"\d+\.\d+\.\d+", current):
         current = VERSION
+    return current
+
+
+def _newer(version):
+    current = _active()
     return all(
         tuple(map(int, version.split("."))) > tuple(map(int, old.split(".")))
         for old in (VERSION, current)
@@ -64,6 +69,12 @@ def release():
         if e.code == 404:
             return None
         raise
+    decision = native.request(
+        "desktop", "release", {"running": VERSION, "active": _active(), "item": item}
+    )
+    if isinstance(decision, dict) and "release" in decision:
+        result = decision["release"]
+        return tuple(result) if result else None
     tag = item["tag_name"]
     version = tag.removeprefix("v")
     if (
@@ -74,8 +85,8 @@ def release():
         return None
     if not _newer(version):
         return None
-    assets = {a["name"]: a for a in item.get("assets", [])}
-    if any(n not in assets for n in ("oryon.pyz", "oryon.pyz.sig")):
+    assets = [a["name"] for a in item.get("assets", [])]
+    if any(assets.count(n) != 1 for n in ("oryon.pyz", "oryon.pyz.sig")):
         return None
     return version, tag, str(item.get("body") or "")[:400]
 
@@ -195,3 +206,122 @@ def restore_previous():
     (ROOT / "previous").unlink()
     flag("automatic", False)
     return previous
+
+
+def _ordinary(path):
+    """Reject links, devices, shared hard links and redirected directories."""
+    import stat
+
+    info = path.lstat()
+    core.check(
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and path.resolve(strict=True) == path,
+        "Unexpected update file.",
+    )
+    return info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def _old_release(directory):
+    """Only known package files and the exact engine named by the signed ZIP."""
+    import hashlib
+
+    if (
+        not directory.is_dir()
+        or directory.resolve(strict=True) != directory
+        or {p.name for p in directory.iterdir()} != {"oryon.pyz", "oryon.pyz.sig"}
+    ):
+        return None
+    package = directory / "oryon.pyz"
+    signature = directory / "oryon.pyz.sig"
+    files = {p: _ordinary(p) for p in (package, signature)}
+    if files[package][0] > 32 * 1024**2 or files[signature][0] > 4096:
+        return None
+    verify(directory, directory.name)
+    cache = Path.home() / ".cache/oryon/engine" / directory.name
+    if os.path.lexists(cache):
+        if not cache.is_dir() or cache.resolve(strict=True) != cache:
+            return None
+        with zipfile.ZipFile(package) as archive:
+            digest = archive.read("native/sha256").decode("ascii")
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            return None
+        engine = cache / ("engine-" + digest)
+        if set(cache.iterdir()) != {engine}:
+            return None
+        files[engine] = _ordinary(engine)
+        if files[engine][0] > 10 * 1024**2:
+            return None
+        with engine.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != digest:
+                return None
+    return files
+
+
+def reclaimable():
+    """Review verified, superseded desktop releases without changing any files."""
+    if not ROOT.is_dir() or ROOT.resolve(strict=True) != ROOT:
+        return {}
+    keep = {VERSION}
+    active = VERSION
+    for name in ("active", "previous"):
+        marker = ROOT / name
+        if os.path.lexists(marker):
+            core.check(_ordinary(marker)[0] <= 64, "Invalid update selection.")
+            version = marker.read_text().strip()
+            core.check(
+                version == "system" or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version),
+                "Invalid update selection.",
+            )
+            keep.add(version)
+            if name == "active" and version != "system":
+                active = version
+
+    def number(version):
+        return tuple(map(int, version.split(".")))
+
+    older_than = min(number(active), number(VERSION))
+    result = {}
+    for directory in sorted(ROOT.iterdir()):
+        version = directory.name
+        if (
+            version in keep
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or number(version) >= older_than
+        ):
+            continue
+        try:
+            if files := _old_release(directory):
+                result[version] = files
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+            subprocess.SubprocessError,
+            zipfile.BadZipFile,
+        ):
+            continue
+    return result
+
+
+def reclaim_size(plan):
+    return sum(info[0] for files in plan.values() for info in files.values())
+
+
+def reclaim(plan):
+    """Recheck the reviewed set under the updater lock. Never recursively delete."""
+    changed = "Update files changed. Review storage again."
+    core.check(plan and ROOT.is_dir() and ROOT.resolve(strict=True) == ROOT, changed)
+    if os.path.lexists(ROOT / ".lock"):
+        _ordinary(ROOT / ".lock")
+    with _transaction():
+        fresh = reclaimable()
+        core.check(fresh == plan, changed)
+        for files in fresh.values():
+            for path, info in files.items():
+                core.check(_ordinary(path) == info, changed)
+                path.unlink()
+            for folder in {path.parent for path in files}:
+                folder.rmdir()
+        return reclaim_size(fresh)

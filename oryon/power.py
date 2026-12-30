@@ -6,7 +6,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 
-from . import core, updates
+from . import core, native, updates
 
 ACTIONS = {"reboot": "Restart", "poweroff": "Shut Down"}
 
@@ -42,11 +42,33 @@ def login(method):
 
 
 def check_session():
-    for what, who, why, mode, *_ in login("ListInhibitors"):
+    inhibitors = login("ListInhibitors")
+    sessions = login("ListSessions")
+    uid = os.getuid() if hasattr(os, "getuid") else -1
+    result = native.request(
+        "device",
+        "power",
+        {
+            "uid": uid,
+            "inhibitors": [[row[0], row[3]] for row in inhibitors],
+            "sessions": [row[1] for row in sessions],
+        },
+    )
+    if isinstance(result, list) and len(result) == 2 and type(result[1]) is int:
+        reason, index = result
+        if reason == "inhibitor" and 0 <= index < len(inhibitors):
+            _, who, why, *_ = inhibitors[index]
+            raise RuntimeError(f"{who} is preventing shutdown. {why}")
+        if reason == "session" and 0 <= index < len(sessions):
+            name = sessions[index][2]
+            raise RuntimeError(f"{name} is also signed in. Ask them to sign out first.")
+    # A native veto can stop the request. A missing, malformed or stale
+    # all-clear must never override a real blocker in the logind snapshot.
+    for what, who, why, mode, *_ in inhibitors:
         if "shutdown" in what.split(":") and mode.startswith("block"):
             raise RuntimeError(f"{who} is preventing shutdown. {why}")
-    for _, uid, name, *_ in login("ListSessions"):
-        if uid != os.getuid():
+    for _, other, name, *_ in sessions:
+        if other != uid:
             raise RuntimeError(f"{name} is also signed in. Ask them to sign out first.")
 
 

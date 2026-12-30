@@ -5,7 +5,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import updates, VERSION
+from . import updates, VERSION, native
 
 
 def read(name):
@@ -33,15 +33,25 @@ def begin():
 
 @updates._transaction()
 def record():
-    if read("active") != VERSION or read("confirmed") == VERSION:
+    state = {k: read(k) for k in ("active", "confirmed", "starting", "previous")}
+    if state["active"] != VERSION or state["confirmed"] == VERSION:
         return False
-    if read("starting") == VERSION + " 2":
-        previous = read("previous")
-        if previous and previous != VERSION:
-            updates.restore_previous()
-            updates.atomic(updates.ROOT / "recovered", VERSION)
-            return True
-    count = 2 if read("starting") == VERSION + " 1" else 1
+    step = native.request("desktop", "startup", state, timeout=0.3)
+    previous = state["previous"]
+    if step not in ("begin", "retry", "restore"):
+        step = {VERSION + " 1": "retry", VERSION + " 2": "restore"}.get(
+            state["starting"], "begin"
+        )
+    if (
+        step == "restore"
+        and state["starting"] == VERSION + " 2"
+        and previous
+        and previous != VERSION
+    ):
+        updates.restore_previous()
+        updates.atomic(updates.ROOT / "recovered", VERSION)
+        return True
+    count = 2 if step == "retry" else 1
     updates.atomic(updates.ROOT / "starting", f"{VERSION} {count}")
     return False
 
@@ -61,15 +71,38 @@ def healthy(window):
             print("Unable to confirm desktop:", exc, file=sys.stderr)
 
 
+def _cmdline():
+    try:
+        return Path("/proc/cmdline").read_text().split()
+    except (OSError, UnicodeError):
+        return []
+
+
 def report():
     """Allowlist diagnostics. No logs, account, serial numbers, addresses or server names."""
     import platform
-    from . import system, native
+    from . import system
+
+    try:
+        from PySide6.QtCore import qVersion
+
+        qt_version = qVersion()
+    except ImportError:
+        qt_version = "unavailable"
+    health = native.request("desktop", "health", {})
 
     lines = [
         "ORYON " + VERSION,
         "Kernel  " + platform.release(),
-        "Engine  " + ("Native available" if native.executable() else "Python fallback"),
+        "Qt  " + qt_version,
+        "Engine  "
+        + (
+            "Rust " + VERSION
+            if isinstance(health, dict) and health.get("version") == VERSION
+            else "Compatibility mode"
+        ),
+        "EFI runtime  "
+        + ("Compatibility mode" if "efi=noruntime" in _cmdline() else "Default"),
         "Session  " + ("Wayland" if os.getenv("WAYLAND_DISPLAY") else "Other"),
         "Profile  " + ("Live" if system.live() else "Installed"),
         "Free space  %.1f GiB" % (shutil.disk_usage(Path.home()).free / 2**30),

@@ -5,10 +5,18 @@ import re
 import shutil
 from importlib.resources import files
 from pathlib import Path
-from PySide6.QtCore import QSize, QProcess, Qt
+
+from PySide6.QtCore import QProcess, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QButtonGroup, QCheckBox, QMessageBox, QPushButton
-from . import appearance, system, updates
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+)
+
+from . import appearance, native, system, updates
 
 
 def tools(w, box, label, *names):
@@ -59,9 +67,11 @@ def connections(w, card):
             if (
                 len(parts) == 3
                 and parts[1] in ("wifi", "802-11-wireless")
-                and re.fullmatch("[a-fA-F0-9-]{36}", parts[0])
+                and re.fullmatch(
+                    r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", parts[0]
+                )
             ):
-                networks.addItem(parts[2], parts[0])
+                networks.addItem(re.sub(r"\\([:\\])", r"\1", parts[2]), parts[0])
         if networks.count():
             box = card(
                 "Saved Wi-Fi", "Enable automatic connection for a trusted network."
@@ -119,23 +129,59 @@ def connections(w, card):
         )
 
 
+def _battery_metrics(data):
+    metrics = native.request("device", "battery", data, timeout=0.25)
+    if (
+        isinstance(metrics, list)
+        and len(metrics) == 2
+        and all(v is None or type(v) is int and v >= 0 for v in metrics)
+    ):
+        return metrics
+
+    def ratio(pairs, scale, upper=None):
+        for num, den in pairs:
+            try:
+                n, d = int(data[num]), int(data[den])
+            except ValueError:
+                continue
+            if n > 0 and d > 0:
+                result = round(n * scale / d)
+                if upper is None or 1 <= result <= upper:
+                    return result
+
+    health = ratio(
+        [("energy_full", "energy_full_design"), ("charge_full", "charge_full_design")],
+        100,
+    )
+    minutes = None
+    if data["status"] == "Discharging":
+        minutes = ratio(
+            [("energy_now", "power_now"), ("charge_now", "current_now")], 60, 1440
+        )
+    return health, minutes
+
+
 def battery(path):
     def value(key):
         try:
             return (path / key).read_text().strip()
-        except OSError:
+        except (OSError, UnicodeError):
             return ""
 
     status = value("status")
     result = [status] if status else []
-    for field in ("energy_full", "charge_full"):
-        try:
-            full, design = int(value(field)), int(value(field + "_design"))
-            if full > 0 and design > 0:
-                result.append(f"Health {full / design:.0%} of design capacity")
-                break
-        except ValueError:
-            pass
+    fields = ("energy_full", "energy_full_design", "charge_full", "charge_full_design")
+    if status == "Discharging":
+        fields += ("energy_now", "power_now", "charge_now", "current_now")
+    health, minutes = _battery_metrics(
+        {"status": status, **{k: value(k) for k in fields}}
+    )
+    if minutes:
+        hours, mins = divmod(minutes, 60)
+        remaining = f"{hours} h {mins:02} min" if hours else f"{mins} min"
+        result.append(f"About {remaining} left at current usage")
+    if health is not None:
+        result.append(f"Health {health}% of design capacity")
     cycles = value("cycle_count")
     if cycles.isdecimal():
         result.append(f"{cycles} cycles")
@@ -145,10 +191,21 @@ def battery(path):
 def power(w, card):
     from .desktop import btn, row
 
-    for path in Path("/sys/class/power_supply").glob("BAT*"):
+    batteries = sorted(Path("/sys/class/power_supply").glob("BAT*"))
+    for path in batteries:
         detail = battery(path)
-        if detail:
-            card("Battery   " + path.name, detail)
+        box = card("Battery   " + path.name, detail)
+        try:
+            capacity = int((path / "capacity").read_text())
+        except (OSError, ValueError):
+            continue
+        if 0 <= capacity <= 100:
+            meter = QProgressBar()
+            meter.setAccessibleName(path.name + " remaining charge")
+            meter.setValue(capacity)
+            box.addWidget(meter)
+    if not batteries:
+        card("Power supply", "No battery reported by this system.")
     if shutil.which("powerprofilesctl"):
         current = system.read("powerprofilesctl", "get").strip()
         modes = system.read("powerprofilesctl", "list")
@@ -179,6 +236,7 @@ def power(w, card):
             "Install power profiles",
             "power-profiles-daemon",
         )
+    return any((path / "capacity").is_file() for path in batteries)
 
 
 def night(d, on):
@@ -274,9 +332,9 @@ def environment(original, cursor, scale):
 
 
 def access(w, card):
-    from .desktop import btn, combo, row
     from . import assist
     from .control_center import Toggle
+    from .desktop import btn, combo, row
 
     b = Toggle("Show a visual alert for new notifications")
     b.setChecked(updates.flag("visual-alerts"))

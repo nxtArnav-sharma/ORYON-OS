@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -294,6 +295,7 @@ class Shell(QWidget):
             "circle-arrow-up",
             "trash-2",
         ]
+        self.default_order = order
         self.apps.sort(key=lambda item: order.index(item[0]))
         self.tiles = {}
         for args in self.apps:
@@ -364,6 +366,23 @@ class Shell(QWidget):
         self.apply_dock()
 
     def apply_dock(self):
+        from .appearance import preference
+
+        saved = preference("dock-order", "").split()
+        order = list(
+            dict.fromkeys(k for k in saved + self.default_order if k in self.tiles)
+        )
+        dock = self.dock.layout()
+        compact = updates.flag("compact-dock")
+        dock.setSpacing(2 if compact else 5)
+        for i, key in enumerate(order):
+            tile = self.tiles[key]
+            tile.setFixedSize(44 if compact else 56, 49 if compact else 62)
+            dock.insertWidget(i, tile)
+            if i:
+                QWidget.setTabOrder(self.tiles[order[i - 1]], tile)
+        dock.insertWidget(order.index("settings"), self.dock_separator)
+        self.dock_order = order
         shown = []
         for key, tile in self.tiles.items():
             pinned = not updates.flag("unpinned-" + key)
@@ -371,8 +390,8 @@ class Shell(QWidget):
             if pinned:
                 shown.append(key)
         self.dock_separator.setVisible(
-            bool(set(shown) & {"settings", "circle-arrow-up"})
-            and bool(set(shown) - {"settings", "circle-arrow-up"})
+            "settings" in shown
+            and any(k in shown for k in order[: order.index("settings")])
         )
         self.dock.layout().invalidate()
         self.dock.setFixedSize(self.dock.layout().sizeHint())
@@ -826,15 +845,23 @@ class Shell(QWidget):
         d = QDialog(self, Qt.Dialog | Qt.FramelessWindowHint)
         d.setObjectName("oryonSearch")
         d.setAttribute(Qt.WA_TranslucentBackground)
+        from .appearance import Theme
+        from .search import Index
+
+        theme = Theme()
+        tint = theme.accent if theme.light else theme.bright
         d.setStyleSheet(
-            "QDialog#oryonSearch {background:transparent;}"
-            "QFrame#searchBody {background:#202430;border:1px solid #59637b;border-radius:20px;}"
+            theme.sheet() + "QDialog#oryonSearch {background:transparent;}"
+            "QPushButton#scope {padding:4px 10px;border-radius:9px;}"
+            f"QPushButton#scope:checked {{background:{theme.accent};color:white;}}"
+            f"QLineEdit {{border:2px solid {theme.border};padding:10px;border-radius:10px;}}"
+            f"QLineEdit:focus {{border-color:{tint};}}"
         )
         d.setWindowTitle("ORYON Search")
-        d.setMinimumWidth(560)
+        d.setMinimumWidth(590)
         outer = QVBoxLayout(d)
         outer.setContentsMargins(0, 0, 0, 0)
-        body, lay = frame("searchBody", vertical=True)
+        body, lay = frame("panelBody", vertical=True)
         outer.addWidget(body)
         lay.setContentsMargins(22, 16, 22, 22)
         lay.setSpacing(14)
@@ -859,6 +886,19 @@ class Shell(QWidget):
         q.setAccessibleName("Search ORYON")
         q.setClearButtonEnabled(True)
         lay.addWidget(q)
+        filters = QHBoxLayout()
+        scopes = QButtonGroup(d)
+        for i, name in enumerate(("All", "Apps", "Settings", "Servers", "Actions")):
+            chip = QPushButton(name)
+            chip.setObjectName("scope")
+            chip.setAutoDefault(False)
+            chip.setCheckable(True)
+            chip.setChecked(i == 0)
+            chip.setAccessibleName("Search " + name.lower())
+            scopes.addButton(chip, i)
+            filters.addWidget(chip)
+        filters.addStretch()
+        lay.addLayout(filters)
         stack = QStackedWidget()
         lay.addWidget(stack)
         apps = QWidget()
@@ -891,7 +931,17 @@ class Shell(QWidget):
                 (title, "App", "server" if a == "block" else a, fn, keywords)
             )
         for key, sym in system.SECTIONS.items():
-            if key not in ("System", "Updates"):
+            if key in ("System", "Updates"):
+                entries.append(
+                    (
+                        SECTIONS[key][0],
+                        "Settings",
+                        sym,
+                        lambda k=key: self.navigate(k),
+                        SECTIONS[key][2],
+                    )
+                )
+            else:
                 entries.append(
                     (
                         key,
@@ -949,34 +999,53 @@ class Shell(QWidget):
                 )
             )
 
+        index = Index(d, [(name, keywords) for name, _, _, _, keywords in entries])
+        footer = QLabel()
+        footer.setObjectName("hint")
+        lay.addWidget(footer)
+        results.setIconSize(QSize(21, 21))
+        results.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        results.setMinimumHeight(208)
+
         def search(text):
-            query = text.strip().casefold()
+            category = ("", "App", "Settings", "Server", "Action")[scopes.checkedId()]
             results.clear()
-            stack.setCurrentIndex(int(bool(query)))
-            if not query:
+            show = bool(text.strip() or category)
+            stack.setCurrentIndex(int(show))
+            if not show:
+                footer.setText("Tab to browse apps    ·    Esc to close")
                 return
-            ranked = sorted(
-                enumerate(entries),
-                key=lambda pair: (
-                    pair[1][0].casefold() != query,
-                    not pair[1][0].casefold().startswith(query),
-                ),
-            )
-            for i, (name, group, symbol, fn, keywords) in ranked:
-                if all(
-                    word in (name + " " + keywords).casefold() for word in query.split()
-                ):
-                    item = QListWidgetItem(
-                        icon(symbol, "#9eb8ff"), f"{name}     ·     {group}"
-                    )
-                    item.setData(Qt.UserRole, i)
-                    results.addItem(item)
+            for i in index.matches(text):
+                name, group, symbol, fn, keywords = entries[i]
+                if category and category != group:
+                    continue
+                item = QListWidgetItem(icon(symbol, tint), f"{name}     ·     {group}")
+                item.setData(Qt.UserRole, i)
+                item.setToolTip(name)
+                results.addItem(item)
             if results.count():
                 results.setCurrentRow(0)
+                footer.setText(
+                    f"{results.count()} found    ·    ↑ ↓ to move    ·    Enter to open"
+                )
             else:
-                empty = QListWidgetItem("No matches")
+                empty = QListWidgetItem(
+                    "No matches in this category" if category else "No matches"
+                )
                 empty.setFlags(Qt.NoItemFlags)
                 results.addItem(empty)
+                footer.setText(
+                    "Try All or a shorter search."
+                    if category
+                    else "Try a setting, app or server name."
+                )
+
+        def filter_changed(_):
+            search(q.text())
+            q.setFocus()
+
+        scopes.idClicked.connect(filter_changed)
+        search("")
 
         def activate(item):
             if item is not None and item.data(Qt.UserRole) is not None:
@@ -996,8 +1065,11 @@ class Shell(QWidget):
                 ),
             )
         q.setFocus()
-        d.exec()
-        d.deleteLater()
+        try:
+            d.exec()
+        finally:
+            index.close()
+            d.deleteLater()
         if chosen:
             chosen[0]()
 

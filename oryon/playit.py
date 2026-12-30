@@ -20,7 +20,10 @@ URL = "https://github.com/playit-cloud/playit-agent/releases/download/v2.1.1/pla
 HASH = "5a5aaac9d7980efbb6fd80fce1c87c996132e4ae1be16aeb430cd113253f5835"
 
 
-def ctl(action):
+def _arguments(action):
+    planned = core.server_plan("playit", action=action)
+    if planned is not None:
+        return planned
     core.check(
         action
         in (
@@ -35,10 +38,20 @@ def ctl(action):
         ),
         "Invalid operation.",
     )
-    args = ["systemctl", "--user", action]
+    args = [action]
     if action != "daemon-reload":
         args.append(UNIT.name)
-    proc = subprocess.run(args, capture_output=True, text=True, timeout=25)
+    return args
+
+
+def ctl(action):
+    proc = subprocess.run(
+        ["systemctl", "--user", *_arguments(action)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
     if not action.startswith("is-") and proc.returncode:
         raise RuntimeError(proc.stderr.strip() or "Unable to control Playit.")
     return proc.stdout.strip()

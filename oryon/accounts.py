@@ -51,6 +51,107 @@ RULE = """polkit.addRule(function(action, subject) {
 """
 
 
+# Offline login changes never run in the desktop process or during update.
+RENAME = Path("/var/lib/oryon-rename")
+UNIT_FILE = Path("/etc/systemd/system/oryon-rename.service")
+WANTS = UNIT_FILE.parent / "multi-user.target.wants" / UNIT_FILE.name
+RENAME_SERVICE = """[Unit]
+Description=ORYON approved login change
+After=local-fs.target
+Before=systemd-user-sessions.service getty@tty1.service display-manager.service
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/var/lib/oryon-rename/apply apply-account
+"""
+
+
+def valid_login(name):
+    return bool(re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", name))
+
+
+def rename_login(uid, name, new, engine):
+    import grp
+    import pwd
+
+    if not valid_login(name) or not valid_login(new) or name == new:
+        raise ValueError("Choose a different lowercase login name.")
+    if any(
+        os.path.lexists(p) for p in (DISPLAY, OVERRIDE, BASE / "oryon-account.json")
+    ):
+        raise ValueError(
+            "Restore text login first. Re-enable graphical login after restarting."
+        )
+    if name not in grp.getgrnam("sudo").gr_mem:
+        raise ValueError("Requires a local sudo account.")
+    for login in (name, new):
+        for folder in (
+            "/var/lib/systemd/linger",
+            "/var/spool/cron/crontabs",
+            "/var/mail",
+        ):
+            if os.path.lexists(Path(folder) / login):
+                raise ValueError(
+                    "This account has scheduled jobs, mail or lingering services. Rename unavailable."
+                )
+    try:
+        pwd.getpwnam(new)
+    except KeyError:
+        pass
+    else:
+        raise ValueError("That login name is taken.")
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    if home.parent != Path("/home") or home.is_symlink() or home.stat().st_uid != uid:
+        raise ValueError("Unexpected home directory.")
+    if Path("/home") / new != home and os.path.lexists(Path("/home") / new):
+        raise ValueError("Another home directory already uses that name.")
+    if not engine.startswith(b"\x7fELF") or len(engine) > 10 * 1024**2:
+        raise ValueError("Invalid package.")
+    print(f"At next startup, sign in as {new} instead of {name}.")
+    print(f"Your password, UID, group and existing files at {home} stay in place.")
+    if input("Type the new login name to confirm: ") != new:
+        raise ValueError("Cancelled.")
+    RENAME.mkdir(mode=0o700)
+    created = []
+    try:
+        for path, data, mode in (
+            (RENAME / "apply", engine, 0o700),
+            (RENAME / "plan", f"{uid} {name} {new}\n".encode(), 0o600),
+            (UNIT_FILE, RENAME_SERVICE.encode(), 0o644),
+        ):
+            with path.open("xb") as out:
+                created.append(path)
+                os.fchmod(out.fileno(), mode)
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+        WANTS.symlink_to(UNIT_FILE)
+    except OSError:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        RENAME.rmdir()
+        raise
+    print(
+        "Scheduled. Restart when ready. If the change is refused, use your previous login."
+    )
+
+
+def cancel_login(uid, name):
+    plan = RENAME / "plan"
+    if (
+        RENAME.is_symlink()
+        or RENAME.stat().st_uid
+        or not plan.read_text().startswith(f"{uid} {name} ")
+        or WANTS.readlink() != UNIT_FILE
+        or UNIT_FILE.read_text() != RENAME_SERVICE
+    ):
+        raise ValueError("Unexpected pending change.")
+    for path in (WANTS, UNIT_FILE, plan, RENAME / "apply"):
+        path.unlink()
+    RENAME.rmdir()
+    print("Login change cancelled.")
+
+
 def power_policy(enable):
     if enable:
         if POLICY.exists() and not POLICY.is_symlink() and POLICY.read_text() == RULE:
@@ -299,7 +400,13 @@ def configure(action, uid, payload):
             power_policy(action == "powerpolicy")
         elif action == "password":
             password(name)
+        elif action == "rename":
+            rename_login(uid, name, os.environ.get("ORYON_LOGIN", ""), payload)
+        elif action == "cancelrename":
+            cancel_login(uid, name)
         elif action == "graphical":
+            if os.path.lexists(RENAME):
+                raise ValueError("Finish or cancel the pending login change first.")
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name):
                 raise ValueError("Unrecognized local account.")
             label = os.environ.get("ORYON_DISPLAY", name)

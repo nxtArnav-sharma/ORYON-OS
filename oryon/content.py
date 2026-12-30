@@ -18,6 +18,59 @@ def loader(name):
     return {"craftbukkit": "bukkit"}.get(s, s)
 
 
+def _select(rows, pid, vid, game, modloader):
+    keys = (
+        "id",
+        "project_id",
+        "version_type",
+        "game_versions",
+        "loaders",
+        "dependencies",
+    )
+    candidates = [
+        {
+            **{k: r.get(k) for k in keys},
+            "files": [{"primary": f.get("primary")} for f in r.get("files", [])],
+        }
+        for r in rows
+    ]
+    plan = c.server_plan(
+        "modrinth",
+        rows=candidates,
+        project=pid,
+        version=vid,
+        game=game,
+        loader=modloader,
+    )
+    if plan is not None:
+        item = rows[plan["row"]]
+        return item, item["files"][plan["file"]], plan["required"], plan["conflicts"]
+    item = next(
+        (
+            r
+            for r in rows
+            if (r["id"] == vid if vid else r["version_type"] == "release")
+            and (pid is None or r["project_id"] == pid)
+            and game in r["game_versions"]
+            and modloader in r["loaders"]
+        ),
+        None,
+    )
+    c.check(item, "No compatible release for " + str(pid))
+    c.check(item["files"], "No provider file.")
+    file = next((f for f in item["files"] if f["primary"]), item["files"][0])
+    required, conflicts = [], []
+    for dep in item["dependencies"]:
+        if dep["dependency_type"] == "incompatible":
+            conflicts.append(dep["project_id"])
+        elif dep["dependency_type"] == "required":
+            c.check(
+                dep["project_id"] or dep["version_id"], "Manual dependency required."
+            )
+            required.append((dep["project_id"], dep["version_id"]))
+    return item, file, required, conflicts
+
+
 def plan(name, project, kind="Automatic"):
     if project.startswith("cf-"):
         from . import curseforge
@@ -47,8 +100,7 @@ def plan(name, project, kind="Automatic"):
             )
             return pid
         if vid:
-            item = net.get(net.MOD + "/version/" + vid)
-            pid = item["project_id"]
+            items = [net.get(net.MOD + "/version/" + vid)]
         else:
             params = urlencode(
                 {
@@ -57,14 +109,8 @@ def plan(name, project, kind="Automatic"):
                 }
             )
             items = net.get(net.MOD + "/project/" + pid + "/version?" + params)
-            item = next((i for i in items if i["version_type"] == "release"), None)
-        c.check(
-            item
-            and item["project_id"] == pid
-            and game in item["game_versions"]
-            and modloader in item["loaders"],
-            "No compatible release for " + str(pid),
-        )
+        item, f, required, conflicts = _select(items, pid, vid, game, modloader)
+        pid = item["project_id"]
         if pid in todo:
             c.check(todo[pid]["id"] == item["id"], "Conflicting dependencies.")
             return pid
@@ -72,10 +118,10 @@ def plan(name, project, kind="Automatic"):
         c.check(
             details["server_side"] != "unsupported", "Client only: " + details["title"]
         )
-        f = next((f for f in item["files"] if f["primary"]), item["files"][0])
         ext = "zip" if modloader == "datapack" else "jar"
         c.check(
             re.fullmatch(r"[\w.+() \[\]-]+\." + ext, f["filename"])
+            and f["url"].startswith("https://")
             and urlsplit(f["url"]).hostname == "cdn.modrinth.com",
             "Unsupported download.",
         )
@@ -87,15 +133,9 @@ def plan(name, project, kind="Automatic"):
             "version": item["version_number"],
             "requires": [],
         }
-        for dep in item["dependencies"]:
-            if dep["dependency_type"] == "incompatible":
-                incompatible.add(dep["project_id"])
-            elif dep["dependency_type"] == "required":
-                c.check(
-                    dep["project_id"] or dep["version_id"],
-                    "Manual dependency required.",
-                )
-                todo[pid]["requires"].append(add(dep["project_id"], dep["version_id"]))
+        incompatible.update(conflicts)
+        for dep_id, dep_version in required:
+            todo[pid]["requires"].append(add(dep_id, dep_version))
         return pid
 
     add(project)
@@ -178,8 +218,9 @@ def apply(name, items):
                         digest == olditem["file"]["hashes"]["sha512"],
                         "Existing file was modified.",
                     )
-                    if digest == file["hashes"].get("sha512") or (
-                        pid.startswith("cf-") and item["id"] == olditem["id"]
+                    if previous == dest and (
+                        digest == file["hashes"].get("sha512")
+                        or (pid.startswith("cf-") and item["id"] == olditem["id"])
                     ):
                         file["hashes"]["sha512"] = digest
                         records[pid] = item

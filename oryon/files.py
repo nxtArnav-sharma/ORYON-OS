@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTabBar,
     QTreeView,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -176,8 +178,17 @@ class Files(QWidget):
         self.query = QLineEdit()
         self.query.addAction(icon("search", self.accent), QLineEdit.LeadingPosition)
         self.query.setClearButtonEnabled(True)
-        self.query.setPlaceholderText("Filter")
-        self.query.setAccessibleName("Filter this folder")
+        self.query.setPlaceholderText("Filter · Enter to search")
+        self.query.setAccessibleName(
+            "Filter this folder or press Enter to search subfolders"
+        )
+        self.query.setToolTip(
+            "Type to filter this folder. Press Enter to search names in subfolders."
+        )
+        self.query.returnPressed.connect(self.search)
+        QShortcut("Escape", self.query, activated=self.query.clear).setContext(
+            Qt.WidgetShortcut
+        )
         tools.addWidget(self.query, 1)
         self.grid_button = self.button(
             "layout-dashboard", "Grid view", lambda: self.display(0)
@@ -280,6 +291,81 @@ class Files(QWidget):
         )
         self.model.rowsInserted.connect(self.count)
         self.model.rowsRemoved.connect(self.count)
+
+    def search(self):
+        folder = self.path
+        query = self.query.text().strip()
+        if not query:
+            return
+        hidden = bool(self.model.filter() & QDir.Hidden)
+
+        def show(matches):
+            if self.path != folder or self.query.text().strip() != query:
+                return
+            self.search_results(folder, query, matches)
+
+        self.run(
+            "Searching this folder and subfolders",
+            lambda: ops.search(folder, query, hidden),
+            show,
+        )
+
+    def search_results(self, folder, query, matches):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Search for “{query}”")
+        dlg.resize(min(self.width() - 40, 660), min(self.height() - 40, 420))
+        box = layout(dlg, True, 16, 10)
+        label = text(f"{len(matches.paths):,} matches in {folder}")
+        label.setWordWrap(True)
+        box.addWidget(label)
+        tree = QTreeWidget()
+        tree.setAccessibleName("Search results")
+        tree.setRootIsDecorated(False)
+        tree.setHeaderLabels(["Name", "Location"])
+        tree.setColumnWidth(0, 230)
+        for path in matches.paths:
+            item = QTreeWidgetItem([path.name, str(path.parent.relative_to(folder))])
+            item.setToolTip(0, str(path))
+            item.setToolTip(1, str(path.parent))
+            tree.addTopLevelItem(item)
+        box.addWidget(tree)
+        count = f"{matches.scanned:,} checked    ·    {matches.skipped:,} skipped"
+        if matches.limited:
+            count += "    ·    Search limit reached. Try a smaller folder."
+        note = text(count)
+        note.setWordWrap(True)
+        box.addWidget(note)
+        buttons = layout()
+        box.addLayout(buttons)
+        buttons.addStretch()
+        close = QPushButton("Close")
+        close.clicked.connect(dlg.reject)
+        buttons.addWidget(close)
+        reveal = QPushButton("Show in folder")
+        reveal.clicked.connect(dlg.accept)
+        reveal.setEnabled(bool(matches.paths))
+        buttons.addWidget(reveal)
+        if matches.paths:
+            tree.setCurrentItem(tree.topLevelItem(0))
+            tree.itemActivated.connect(lambda *_: dlg.accept())
+            tree.setFocus()
+            reveal.setDefault(True)
+        if dlg.exec() and tree.currentIndex().isValid():
+            target = matches.paths[tree.currentIndex().row()]
+            self.guard(lambda: self.reveal(folder, target))
+        dlg.deleteLater()
+
+    def reveal(self, folder, target):
+        core.check(
+            target.is_relative_to(folder) and target.resolve(strict=True) == target,
+            "The search result changed. Search again.",
+        )
+        self.go(target.parent)
+        if self.path == target.parent:
+            index = self.model.index(str(target))
+            view = self.views.currentWidget()
+            view.setCurrentIndex(index)
+            view.scrollTo(index)
 
     def closeEvent(self, event):
         if self.busy:
@@ -523,10 +609,11 @@ class Files(QWidget):
         if not self.busy:
             n = self.model.rowCount(self.grid.rootIndex())
             self.status.setText(
-                f"{n} item{'s' if n != 1 else ''}    ·    Space to preview    ·    Ctrl+L for location"
+                f"{n} item{'s' if n != 1 else ''}    ·    Space to preview    ·    Ctrl+F to search    ·    Ctrl+L for location"
             )
 
     def display(self, mode):
+        selected = self.selected()
         self.views.setCurrentIndex(mode)
         for j, (button, symbol) in enumerate(
             ((self.grid_button, "layout-dashboard"), (self.list_button, "list"))
@@ -534,6 +621,8 @@ class Files(QWidget):
             button.setChecked(mode == j)
             button.setIcon(icon(symbol, "#ffffff" if mode == j else self.accent))
         self.views.currentWidget().setFocus()
+        if selected:
+            self.views.currentWidget().setCurrentIndex(self.model.index(str(selected)))
         if updates.flag("files-list") != bool(mode):
             updates.flag("files-list", bool(mode))
 
@@ -688,6 +777,13 @@ class Files(QWidget):
 
     def show_preview(self, path):
         meta = path.lstat()
+        if stat.S_ISREG(meta.st_mode) and path.suffix.lower() == ".zip":
+            self.run(
+                "Reading ZIP index",
+                lambda: ops.zip_preview(path),
+                lambda data: self.show_zip(path, data),
+            )
+            return
         dlg = QDialog(self)
         dlg.setWindowTitle(path.name)
         box = layout(dlg, True, 16)
@@ -724,6 +820,29 @@ class Files(QWidget):
                     box.addWidget(preview)
                     if meta.st_size > len(raw):
                         box.addWidget(text("Showing the first 64 KiB."))
+        QShortcut("Space", dlg, activated=dlg.accept)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def show_zip(self, path, data):
+        count, size, rows = data
+        dlg = QDialog(self)
+        dlg.setWindowTitle(path.name)
+        dlg.resize(min(self.width() - 40, 640), min(self.height() - 40, 400))
+        box = layout(dlg, True, 16)
+        box.addWidget(text(f"{count:,} files    ·    {size:,} bytes uncompressed"))
+        tree = QTreeWidget()
+        tree.setRootIsDecorated(False)
+        tree.setHeaderLabels(["Archive path", "Bytes"])
+        tree.setAccessibleName("ZIP contents")
+        tree.setColumnWidth(0, 400)
+        for key, length in rows:
+            item = QTreeWidgetItem([key, f"{length:,}"])
+            item.setToolTip(0, key)
+            tree.addTopLevelItem(item)
+        box.addWidget(tree)
+        if count > len(rows):
+            box.addWidget(text(f"Showing the first {len(rows)} files."))
         QShortcut("Space", dlg, activated=dlg.accept)
         dlg.exec()
         dlg.deleteLater()

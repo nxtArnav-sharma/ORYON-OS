@@ -110,23 +110,45 @@ def sound():
 
 
 def network():
+    from ipaddress import IPv4Address
+
+    from . import native
+
     devices = read("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status")
+    addresses = read("nmcli", "-g", "IP4.ADDRESS", "device", "show")
+    result = native.request("device", "network", [devices, addresses], timeout=0.25)
+    if (
+        isinstance(result, list)
+        and len(result) == 3
+        and all(
+            isinstance(lines, list) and all(isinstance(s, str) for s in lines)
+            for lines in result[:2]
+        )
+        and type(result[2]) is bool
+    ):
+        return tuple(result)
     active = []
+    wifi = False
     for line in devices.splitlines():
         fields = line.split(":")
         if len(fields) == 3 and fields[1] != "loopback":
+            wifi |= fields[1] == "wifi"
             active.append("    ·    ".join(fields))
-    addresses = read("nmcli", "-g", "IP4.ADDRESS", "device", "show")
-    ips = [
-        line.split("/")[0]
-        for line in addresses.splitlines()
-        if line and not line.startswith("127.")
-    ]
-    return active, ips, ":wifi:" in devices
+    ips = []
+    for line in addresses.splitlines():
+        try:
+            address = IPv4Address(line.partition("/")[0])
+        except ValueError:
+            continue
+        if not address.is_loopback:
+            ips.append(str(address))
+    return active, ips, wifi
 
 
 def wifi_scan():
     """Keep network names display-only. Use validated BSSIDs for connections."""
+    from . import native
+
     raw = output(
         "nmcli",
         "-t",
@@ -141,19 +163,40 @@ def wifi_scan():
         "yes",
         timeout=25,
     )
-    rows = []
-    for line in raw.splitlines():
-        fields = line.split(":", 9)
-        if len(fields) != 10:
-            continue
-        marker, strength, *octets, security, ssid = fields
-        address = ":".join(octets)
-        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
-            continue
-        if not ssid or not ssid.isprintable() or not strength.isdigit():
-            continue
-        rows.append((marker == "*", int(strength), ssid, security or "Open", address))
-    return sorted(rows, reverse=True)
+    rows = native.request("device", "wifi-scan", raw)
+    if not isinstance(rows, list):
+        rows = []
+        for line in raw.split("\n"):
+            fields = line.split(":", 9)
+            if len(fields) != 10:
+                continue
+            marker, strength, *octets, security, ssid = fields
+            if marker not in ("", "*") or not re.fullmatch("[0-9]{1,3}", strength):
+                continue
+            rows.append(
+                [
+                    marker == "*",
+                    int(strength),
+                    ssid,
+                    security or "Open",
+                    ":".join(octets),
+                ]
+            )
+        rows.sort(reverse=True)
+    return [
+        tuple(row)
+        for row in rows
+        if isinstance(row, list)
+        and len(row) == 5
+        and type(row[0]) is bool
+        and type(row[1]) is int
+        and 0 <= row[1] <= 100
+        and all(
+            isinstance(field, str) and field and field.isprintable()
+            for field in row[2:]
+        )
+        and re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", row[4])
+    ]
 
 
 def start_page():

@@ -1,9 +1,11 @@
 """Use only Qt gestures delivered to ORYON surfaces. No input device access."""
 
+import math
 import os
 import shutil
 import subprocess
 from pathlib import Path
+
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
@@ -11,12 +13,12 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QSpinBox,
     QMessageBox,
+    QSpinBox,
+    QVBoxLayout,
 )
-from . import updates, appearance, hotkeys
+
+from . import appearance, hotkeys, native, updates
 
 DEFAULTS = {
     "3-up": "Windows",
@@ -25,16 +27,30 @@ DEFAULTS = {
     "3-right": "Previous workspace",
     "4-up": "Search",
     "4-down": "Notifications",
+    "4-left": "Off",
+    "4-right": "Off",
 }
-ACTIONS = (*DEFAULTS.values(), "Control Center", "Off")
+ACTIONS = tuple(dict.fromkeys((*DEFAULTS.values(), "Control Center")))
 
 
 def direction(fingers, x, y, limit):
     if (
         fingers not in (3, 4)
-        or max(abs(x), abs(y)) < limit
-        or min(abs(x), abs(y)) * 1.4 > max(abs(x), abs(y))
+        or limit <= 0
+        or not all(map(math.isfinite, (x, y, limit)))
     ):
+        return None
+    # Only the end of a gesture crosses the bridge, never raw touch events.
+    result = native.request("device", "swipe", [fingers, x, y, limit], timeout=0.08)
+    if result == "":
+        return None
+    if (
+        isinstance(result, str)
+        and result in DEFAULTS
+        and result.startswith(f"{fingers}-")
+    ):
+        return result
+    if max(abs(x), abs(y)) < limit or min(abs(x), abs(y)) * 1.4 > max(abs(x), abs(y)):
         return None
     d = (
         ("left" if x < 0 else "right")
@@ -77,10 +93,10 @@ class Gestures(QObject):
         QApplication.instance().installEventFilter(self)
 
     def reload(self):
-        self.mapping = {
-            key: appearance.preference("swipe-" + key, default)
-            for key, default in DEFAULTS.items()
-        }
+        self.mapping = {}
+        for key, default in DEFAULTS.items():
+            action = appearance.preference("swipe-" + key, default)
+            self.mapping[key] = action if action in ACTIONS else "Off"
         try:
             self.limit = min(
                 200, max(30, int(appearance.preference("swipe-distance", "80")))
@@ -105,6 +121,8 @@ class Gestures(QObject):
             if finger in (3, 4):
                 self.fingers = finger
         elif kind == Qt.PanNativeGesture and finger in (3, 4):
+            if self.fingers and self.fingers != finger:
+                self.reset()
             self.fingers = finger
             self.x += event.delta().x()
             self.y += event.delta().y()
@@ -123,10 +141,13 @@ class Gestures(QObject):
                 )
             elif (
                 key in self.mapping
+                and self.mapping[key] != "Off"
                 and not QApplication.activeModalWidget()
                 and not QApplication.activePopupWidget()
             ):
-                QTimer.singleShot(0, lambda: self.perform(self.mapping[key]))
+                QTimer.singleShot(
+                    0, lambda action=self.mapping[key]: self.perform(action)
+                )
             return True
         else:
             return False
@@ -134,7 +155,12 @@ class Gestures(QObject):
 
     def perform(self, action):
         d = self.desktop
-        if QApplication.activeModalWidget() or getattr(d, "_locker", None):
+        if (
+            not self.enabled
+            or QApplication.activeModalWidget()
+            or QApplication.activePopupWidget()
+            or getattr(d, "_locker", None)
+        ):
             return
         if action == "Desktop":
             d.hide_app()
@@ -162,7 +188,7 @@ class Gestures(QObject):
                 method()
 
     def configure(self, parent):
-        from PySide6.QtWidgets import QCheckBox
+        from PySide6.QtWidgets import QCheckBox, QDialogButtonBox
 
         dialog = QDialog(parent)
         dialog.setWindowTitle("Trackpad gestures")
@@ -174,6 +200,7 @@ class Gestures(QObject):
         boxes = {}
         for key in DEFAULTS:
             box = QComboBox()
+            box.setAccessibleName(key.replace("-", " fingers ") + " swipe")
             box.addItems(ACTIONS)
             box.setCurrentText(self.mapping[key])
             form.addRow(key.replace("-", " fingers  ·  "), box)
@@ -185,6 +212,7 @@ class Gestures(QObject):
         form.addRow("Minimum movement", limit)
         layout.addLayout(form)
         self.tester = QLabel("Try a swipe here. No actions will run.")
+        self.tester.setTextFormat(Qt.PlainText)
         self.tester.setAccessibleName("Gesture tester")
         self.tester.setMinimumHeight(62)
         self.tester.setAlignment(Qt.AlignCenter)
@@ -197,10 +225,24 @@ class Gestures(QObject):
             box.currentTextChanged.connect(
                 lambda value, key=key: self.mapping.update({key: value})
             )
-        apply = QPushButton("Save gestures")
+
+        def restore_defaults():
+            for key, box in boxes.items():
+                box.setCurrentText(DEFAULTS[key])
+            limit.setValue(80)
+            enabled.setChecked(True)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Cancel | QDialogButtonBox.RestoreDefaults
+        )
+        buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(
+            restore_defaults
+        )
+        buttons.rejected.connect(dialog.reject)
+        apply = buttons.addButton("Save gestures", QDialogButtonBox.AcceptRole)
         apply.setObjectName("primary")
         apply.clicked.connect(dialog.accept)
-        layout.addWidget(apply)
+        layout.addWidget(buttons)
         try:
             if dialog.exec():
                 for key, box in boxes.items():
@@ -212,5 +254,6 @@ class Gestures(QObject):
                 self.reload()
         finally:
             self.tester = None
+            self.reset()
             self.reload()
             dialog.deleteLater()

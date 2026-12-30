@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEvent,
     QEasingCurve,
+    QEvent,
     QFileSystemWatcher,
     QPoint,
     QPropertyAnimation,
@@ -28,7 +28,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QWidget
 
-from . import appearance, hotkeys, system, updates
+from . import appearance, hotkeys, native, system, updates
 from .visual import frame, icon
 
 STYLE = """
@@ -52,22 +52,31 @@ def radios():
     devices = system.read(
         "nmcli", "-t", "-e", "no", "-f", "TYPE,STATE,CONNECTION", "device", "status"
     )
-    wifi = None
-    detail = "No adapter" if devices else "Unavailable"
-    for line in devices.splitlines():
-        kind, _, rest = line.partition(":")
-        if kind != "wifi":
-            continue
-        state, _, name = rest.partition(":")
-        radio = system.read("nmcli", "radio", "wifi")
-        wifi = {"enabled": True, "disabled": False}.get(radio)
-        detail = {True: "Not connected", False: "Off", None: "Unavailable"}[wifi]
-        if wifi and state == "connected":
-            detail = name if name.isprintable() and name else "Connected"
-            break
+    adapters = [s for s in devices.split("\n") if s.startswith("wifi:")]
+    radio = system.read("nmcli", "radio", "wifi") if adapters else ""
     data = system.read("bluetoothctl", "show")
-    match = re.search(r"Powered:\s*(yes|no)\b", data)
-    bt = match[1] == "yes" if match else None
+    result = native.request("device", "radios", [devices, radio, data])
+    if (
+        isinstance(result, list)
+        and len(result) == 3
+        and all(v is None or type(v) is bool for v in (result[0], result[2]))
+        and isinstance(result[1], str)
+    ):
+        wifi, detail, bt = result
+    else:
+        wifi = {"enabled": True, "disabled": False}.get(radio.strip())
+        detail = {True: "Not connected", False: "Off", None: "Unavailable"}[wifi]
+        if not adapters and devices:
+            detail = "No adapter"
+        elif wifi:
+            for line in adapters:
+                if line.startswith("wifi:connected:"):
+                    detail = line.split(":", 2)[2] or "Connected"
+                    break
+        match = re.search(r"(?m)^\s*Powered:[ \t]*(yes|no)\s*$", data)
+        bt = match[1] == "yes" if match else None
+    if not detail.isprintable():
+        detail = "Connected"
     return {
         "Wi-Fi": (wifi, detail),
         "Bluetooth": (
