@@ -40,18 +40,47 @@ def tools(w, box, label, *names):
         )
 
 
+FILE_PACKAGES = (
+    "udisks2",
+    "polkitd",
+    "exfatprogs",
+    "ntfs-3g",
+    "gvfs",
+    "libglib2.0-bin",
+)
+
+
+def file_service_command():
+    # On older live images UDisks can start before polkitd's account exists.
+    # Only fixed package names are passed as arguments, never media paths.
+    return [
+        "/bin/sh",
+        "-ec",
+        (
+            '/usr/bin/apt-get update && /usr/bin/apt-get install --no-remove --no-install-recommends "$@" && '
+            "/usr/bin/systemctl start polkit.service && /usr/bin/systemctl restart udisks2.service"
+        ),
+        "oryon-file-services",
+        *FILE_PACKAGES,
+    ]
+
+
 def storage(w, card):
-    if not shutil.which("udisksctl") or not Path("/usr/libexec/gvfsd-trash").exists():
-        tools(
-            w,
-            card(
-                "Removable drives and Trash",
-                "Add USB controls and Trash recovery to Files.",
-            ),
-            "Install file services",
-            "udisks2",
-            "gvfs",
-            "libglib2.0-bin",
+    from .desktop import btn
+
+    if (
+        not shutil.which("udisksctl")
+        or not Path("/usr/libexec/gvfsd-trash").exists()
+        or not Path("/usr/lib/polkit-1/polkitd").exists()
+    ):
+        card(
+            "Removable drives and Trash",
+            "Install USB and Trash tools from Debian and restart the drive service. Finish any transfers first.",
+        ).addWidget(
+            btn(
+                "Install file services…",
+                lambda: w.admin("Install file services", file_service_command()),
+            )
         )
 
 

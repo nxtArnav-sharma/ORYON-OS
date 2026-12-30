@@ -201,6 +201,72 @@ def copy(source, folder):
         return unique_move(stage, target)
 
 
+def copy_selection(paths, folder):
+    """Stage all selected items first. Never overwrite an existing destination."""
+    import subprocess
+
+    from . import native
+
+    folder = Path(folder).resolve(strict=True)
+    paths = list(map(Path, paths))
+    core.check(0 < len(paths) <= 4096, "Choose between 1 and 4,096 items.")
+    targets = [child(folder, p.name) for p in paths]
+    core.check(len(set(targets)) == len(paths), "Two items have the same name.")
+    for p, target in zip(paths, targets):
+        core.check(
+            p.is_absolute()
+            and not p.is_symlink()
+            and not folder.is_relative_to(p.resolve(strict=True)),
+            "Cannot copy a link or copy a folder inside itself.",
+        )
+        core.check(
+            not os.path.lexists(target),
+            f"{target.name} already exists. Rename it before copying.",
+        )
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".oryon-") as temp:
+        stage = Path(temp)
+        engine = native.executable()
+        if engine:
+            # Unlike a read-only request, an interrupted transfer must never be retried.
+            proc = subprocess.run(
+                [engine, "files", "stage-copy"],
+                input=json.dumps(
+                    dict(root=str(stage), sources=[str(p) for p in paths])
+                ).encode(),
+                capture_output=True,
+                check=True,
+            )
+            report = json.loads(proc.stdout)
+            core.check(
+                "error" not in report, report.get("error", "Could not copy selection.")
+            )
+        else:
+            for p in paths:
+                copy(p, stage)
+        for i, target in enumerate(targets):
+            try:
+                unique_move(stage / target.name, target)
+            except OSError as exc:
+                raise ValueError(f"{i} of {len(paths)} copied. {exc}") from exc
+    return len(paths)
+
+
+def usb_identity(disk):
+    """Some USB bridges report SCSI or no transport. Require USB ancestry in sysfs."""
+    name = disk.get("name", "")
+    if not re.fullmatch(r"/dev/sd[a-z]+", name):
+        return False
+    try:
+        parts = (
+            (Path("/sys/class/block") / Path(name).name / "device")
+            .resolve(strict=True)
+            .parts
+        )
+        return any(re.fullmatch(r"usb[0-9]+", p) for p in parts)
+    except (OSError, RuntimeError):
+        return False
+
+
 def trash_items():
     result = {}
     for line in system.output("gio", "trash", "--list", timeout=10).splitlines():
@@ -248,10 +314,13 @@ def devices():
             "--json",
             "--paths",
             "--output",
-            "NAME,TYPE,TRAN,UUID,FSTYPE,LABEL,MOUNTPOINTS",
+            "NAME,TYPE,TRAN,UUID,FSTYPE,LABEL,MOUNTPOINTS,PARTTYPE",
         )
     )
     rows = []
+    for disk in data["blockdevices"]:
+        if disk.get("type") == "disk" and disk.get("tran") in (None, "", "scsi"):
+            disk["usb_path"] = usb_identity(disk)
     result = worlds._request("volumes", data)
     if result is not None:
         core.check(isinstance(result.get("volumes"), list), "Invalid USB device list.")
@@ -269,7 +338,9 @@ def devices():
             rows.append(Volume(*row))
         return rows
     for disk in data["blockdevices"]:
-        if disk.get("tran") != "usb" or disk.get("type") != "disk":
+        if (disk.get("tran") != "usb" and not disk.get("usb_path")) or disk.get(
+            "type"
+        ) != "disk":
             continue
         parts = disk.get("children") or [disk]
         ejectable = disk.get("name", "")
@@ -285,6 +356,8 @@ def devices():
             mounts = [m for m in part.get("mountpoints") or () if m]
             if (
                 not re.fullmatch(r"/dev/sd[a-z]+[0-9]*", device)
+                or part.get("parttype")
+                in ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef")
                 or not part.get("uuid")
                 or part.get("fstype")
                 not in ("exfat", "vfat", "ntfs", "ext4", "ext3", "ext2", "btrfs", "xfs")
@@ -324,8 +397,33 @@ def toggle_volume(volume):
         if not volume.mount
         else ["unmount"]
     )
-    system.output("udisksctl", *options, "--block-device", volume.device, timeout=45)
-    return devices()
+    try:
+        system.output(
+            "udisksctl",
+            *options,
+            "--block-device",
+            volume.device,
+            "--no-user-interaction",
+            timeout=45,
+        )
+    except RuntimeError as exc:
+        raise ValueError(
+            f"Could not {'unmount' if volume.mount else 'open'} {volume.label}. Check the active local login and USB services. Close open files before unmounting.\n{exc}"
+        ) from exc
+    import time
+
+    for _ in range(8):
+        rows = devices()
+        match = next(
+            (v for v in rows if v.uuid == volume.uuid and v.device == volume.device),
+            None,
+        )
+        if (not match and volume.mount) or (
+            match and bool(match.mount) != bool(volume.mount)
+        ):
+            return rows
+        time.sleep(0.18)
+    raise ValueError("The drive did not report its new mount status. Try Scan USB.")
 
 
 def _mount_id(path):

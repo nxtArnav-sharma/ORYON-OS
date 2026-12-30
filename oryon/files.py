@@ -6,7 +6,17 @@ import shutil
 import stat
 from pathlib import Path
 
-from PySide6.QtCore import QDir, QMimeData, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import (
+    QDir,
+    QFileSystemWatcher,
+    QMimeData,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import QDesktopServices, QIcon, QImageReader, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -163,9 +173,17 @@ class Files(QWidget):
         root.addLayout(body, 1)
         tools = layout()
         body.addLayout(tools)
+        self.back_button = self.button(
+            "arrow-left", "Back   Alt+Left", lambda: self.travel(False)
+        )
+        self.forward_button = self.button(
+            "chevron-right", "Forward   Alt+Right", lambda: self.travel(True)
+        )
+        tools.addWidget(self.back_button)
+        tools.addWidget(self.forward_button)
         tools.addWidget(
             self.button(
-                "arrow-left",
+                "circle-arrow-up",
                 "Parent folder   Alt+Up",
                 lambda: self.go(self.path.parent),
             )
@@ -208,6 +226,10 @@ class Files(QWidget):
         self.tabs.setMovable(True)
         self.tabs.setExpanding(False)
         self.tabs.setElideMode(Qt.ElideMiddle)
+        self.history = []
+        self.tabs.tabMoved.connect(
+            lambda a, b: self.history.insert(b, self.history.pop(a))
+        )
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self.switch)
         strip.addWidget(self.tabs, 1)
@@ -238,7 +260,10 @@ class Files(QWidget):
         for view in (self.grid, self.details):
             view.setModel(self.model)
             view.setAccessibleName("Folder contents")
-            view.setSelectionMode(QListView.SelectionMode.SingleSelection)
+            view.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
+            view.setDragEnabled(True)
+            view.setDefaultDropAction(Qt.CopyAction)
+            view.selectionModel().selectionChanged.connect(self.count)
             view.setEditTriggers(QListView.NoEditTriggers)
             view.activated.connect(
                 lambda index: self.open(Path(self.model.filePath(index)))
@@ -263,6 +288,8 @@ class Files(QWidget):
         self.status.setWordWrap(True)
         body.addWidget(self.status)
         for key, fn in (
+            ("Alt+Left", lambda: self.travel(False)),
+            ("Alt+Right", lambda: self.travel(True)),
             ("Ctrl+T", self.new_tab),
             ("Ctrl+I", self.info),
             ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
@@ -291,6 +318,16 @@ class Files(QWidget):
         )
         self.model.rowsInserted.connect(self.count)
         self.model.rowsRemoved.connect(self.count)
+        self.usb_delay = QTimer(self)
+        self.usb_delay.setSingleShot(True)
+        self.usb_delay.timeout.connect(self.scan)
+        self.watcher = QFileSystemWatcher(self)
+        if os.name == "posix":
+            for path in ("/dev", "/dev/disk/by-uuid", "/media", "/run/media"):
+                if Path(path).is_dir():
+                    self.watcher.addPath(path)
+            self.watcher.directoryChanged.connect(self.schedule_scan)
+            self.usb_delay.start(100)
 
     def search(self):
         folder = self.path
@@ -448,8 +485,40 @@ class Files(QWidget):
                 self.places.append((b, symbol, Path(path)))
             box.addWidget(b)
 
-        section("Favorites")
         home = Path.home()
+        section("Locations")
+        place(
+            "hard-drive", "Computer", lambda: self.go(Path.home().anchor), home.anchor
+        )
+        place("refresh-cw", "Scan USB", self.refresh)
+        if (
+            not shutil.which("udisksctl")
+            or not Path("/usr/lib/polkit-1/polkitd").is_file()
+        ):
+            place("download", "Install USB tools…", self.install_services)
+        offered = set()
+        for volume in self.volumes:
+            if volume.mount:
+                place(
+                    "folder",
+                    volume.label,
+                    lambda v=volume: self.go(v.mount),
+                    volume.mount,
+                )
+            name = ("Unmount " if volume.mount else "Open ") + volume.label
+            place("hard-drive", name, lambda v=volume: self.mount(v))
+            if (
+                volume.ejectable
+                and volume.ejectable not in offered
+                and shutil.which("udisksctl")
+            ):
+                offered.add(volume.ejectable)
+                place(
+                    "upload",
+                    "Eject " + Path(volume.ejectable).name,
+                    lambda v=volume: self.eject(v),
+                )
+        section("Favorites")
         place("house", "Home", lambda: self.go(home), home)
         for p in (home / "Documents", home / "Downloads", home / "Pictures"):
             if p.is_dir():
@@ -465,33 +534,6 @@ class Files(QWidget):
         place("server", "Servers", lambda: local(core.SERVERS), core.SERVERS)
         place("archive", "Backups", lambda: local(core.BACKUPS), core.BACKUPS)
         place("trash-2", "Trash", self.show_trash)
-        section("Locations")
-        place(
-            "hard-drive", "Computer", lambda: self.go(Path.home().anchor), home.anchor
-        )
-        place("refresh-cw", "Scan USB", self.refresh)
-        offered = set()
-        for volume in self.volumes:
-            if volume.mount:
-                place(
-                    "folder",
-                    volume.label,
-                    lambda v=volume: self.go(v.mount),
-                    volume.mount,
-                )
-            name = ("Unmount " if volume.mount else "Mount ") + volume.label
-            place("hard-drive", name, lambda v=volume: self.mount(v))
-            if (
-                volume.ejectable
-                and volume.ejectable not in offered
-                and shutil.which("udisksctl")
-            ):
-                offered.add(volume.ejectable)
-                place(
-                    "upload",
-                    "Eject " + Path(volume.ejectable).name,
-                    lambda v=volume: self.eject(v),
-                )
         box.addStretch()
         self.rail.setWidget(panel)
         self.highlight_location()
@@ -517,14 +559,81 @@ class Files(QWidget):
         )
         self.sidebar()
 
-    def refresh(self):
-        self.run("Looking for USB volumes", ops.devices, self.volumes_changed)
+    def show_drives(self):
+        self.rail.verticalScrollBar().setValue(0)
+        self.refresh()
 
-    def volumes_changed(self, volumes):
+    def install_services(self):
+        from . import laptop, system
+
+        if not Path(system.APT).is_file():
+            return self.warn("USB mounting requires UDisks on the ORYON desktop.")
+        if self.confirm(
+            "Install USB and Trash support from Debian and restart the drive service? Finish any transfers first, then authorize the install in Terminal."
+        ):
+            self.desktop.open_settings("Storage")
+            self.desktop.settings.admin(
+                "Install file services", laptop.file_service_command()
+            )
+            self.usb_delay.start(1200)
+
+    def schedule_scan(self, *_):
+        self.usb_delay.start(650)
+
+    def scan(self):
+        if self.busy or getattr(self.desktop, "admin_task", None):
+            self.usb_delay.start(1200)
+            return
+        if not self.isVisible():
+            return
+        self.refresh(automatic=True)
+
+    def refresh(self, automatic=False):
+        if not shutil.which("lsblk"):
+            if not automatic:
+                self.status.setText("USB discovery requires Linux and lsblk.")
+            return
+        self.run(
+            "Looking for USB drives",
+            ops.devices,
+            lambda rows: self.volumes_changed(rows, automatic),
+        )
+
+    def volumes_changed(self, volumes, automatic=False):
+        removed = {
+            v.mount
+            for v in self.volumes
+            if v.mount
+            and not any(
+                (v.uuid, v.device, v.mount) == (u.uuid, u.device, u.mount)
+                for u in volumes
+            )
+        }
+        for path in removed:
+            self.leave_volume(path)
         self.volumes = volumes
         self.sidebar()
-        if not volumes:
-            self.status.setText("No supported USB volumes detected.")
+        if removed:
+            self.status.setText(
+                "Drive disconnected or unmounted. Affected tabs returned home."
+            )
+        elif not automatic and not volumes:
+            self.status.setText(
+                "No supported USB volumes found. Check the connection or try Scan USB again."
+            )
+
+    def leave_volume(self, mount):
+        changed = False
+        for i in range(self.tabs.count()):
+            if Path(self.tabs.tabData(i)).is_relative_to(mount):
+                self.tabs.setTabData(i, str(Path.home()))
+                self.tabs.setTabText(i, "Home")
+                self.tabs.setTabToolTip(i, str(Path.home()))
+                changed |= i == self.tabs.currentIndex()
+            for history in self.history[i]:
+                history[:] = [p for p in history if not p.is_relative_to(mount)]
+        if changed:
+            self.switch(self.tabs.currentIndex())
 
     def eject(self, volume):
         if self.confirm(
@@ -533,23 +642,62 @@ class Files(QWidget):
             self.run("Ejecting", lambda: ops.eject(volume), self.volumes_changed)
 
     def mount(self, volume):
-        if not shutil.which("udisksctl"):
-            self.warn("Install udisks2 to manage USB volumes.")
-            return
+        if (
+            not shutil.which("udisksctl")
+            or not Path("/usr/lib/polkit-1/polkitd").is_file()
+        ):
+            return self.install_services()
         if volume.mount:
-            for i in range(self.tabs.count()):
-                if Path(self.tabs.tabData(i)).is_relative_to(volume.mount):
-                    self.tabs.setTabData(i, str(Path.home()))
-                    self.tabs.setTabText(i, "Home")
-                    self.tabs.setTabToolTip(i, str(Path.home()))
-            self.switch(self.tabs.currentIndex())
+            self.leave_volume(volume.mount)
+
+        def updated(rows):
+            self.volumes_changed(rows, True)
+            if volume.mount:
+                self.status.setText("Unmounted " + volume.label)
+                return
+            current = next(
+                (
+                    v
+                    for v in rows
+                    if v.device == volume.device and v.uuid == volume.uuid and v.mount
+                ),
+                None,
+            )
+            if current:
+                self.go(current.mount)
+            else:
+                self.warn("Drive changed. Scan USB and try again.")
+
         self.run(
-            "Updating USB volume",
+            "Unmounting" if volume.mount else "Opening USB drive",
             lambda: ops.toggle_volume(volume),
-            self.volumes_changed,
+            updated,
         )
 
+    def travel(self, forward):
+        back, next_paths = self.history[self.tabs.currentIndex()]
+        source, target = (next_paths, back) if forward else (back, next_paths)
+        while source:
+            path = source.pop()
+            if path.is_dir():
+                old = self.path
+                self.go(path, record=False)
+                if self.path != old:
+                    target.append(old)
+                break
+        self.history_buttons()
+
+    def history_buttons(self):
+        back, forward = self.history[self.tabs.currentIndex()]
+        self.back_button.setEnabled(bool(back))
+        self.forward_button.setEnabled(bool(forward))
+
+    def send_to_restore(self, path):
+        self.desktop.navigate("Backups")
+        self.desktop.review_backup(path)
+
     def new_tab(self):
+        self.history.append(([], []))
         index = self.tabs.addTab("Home")
         self.tabs.setTabData(index, str(self.path))
         self.tabs.setCurrentIndex(index)
@@ -559,17 +707,18 @@ class Files(QWidget):
         if self.tabs.count() == 1:
             self.close()
         else:
+            self.history.pop(index)
             self.tabs.removeTab(index)
 
     def switch(self, index):
         if index >= 0 and (folder := self.tabs.tabData(index)):
-            self.go(folder if Path(folder).is_dir() else Path.home())
+            self.go(folder if Path(folder).is_dir() else Path.home(), record=False)
 
     def edit_location(self):
         self.location.setFocus()
         self.location.selectAll()
 
-    def go(self, folder):
+    def go(self, folder, record=True):
         try:
             path = (self.path / Path(folder).expanduser()).resolve(strict=True)
             if not path.is_dir() or not os.access(path, os.R_OK | os.X_OK):
@@ -578,6 +727,12 @@ class Files(QWidget):
             self.location.setText(str(self.path))
             self.warn(str(exc))
             return
+        if record and path != self.path:
+            back, forward = self.history[self.tabs.currentIndex()]
+            back.append(self.path)
+            del back[:-64]
+            forward.clear()
+        self.history_buttons()
         self.path = path
         self.highlight_location()
         self.location.setText(str(path))
@@ -588,7 +743,9 @@ class Files(QWidget):
         self.tabs.setTabToolTip(idx, str(path))
         self.setWindowTitle(f"{path.name or path} — ORYON Files")
         while self.crumbs.count():
-            self.crumbs.takeAt(0).widget().deleteLater()
+            old = self.crumbs.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
         for p in list(reversed(path.parents[:2])) + [path]:
             b = self.button(
                 "folder" if p == path else "chevron-right",
@@ -608,6 +765,10 @@ class Files(QWidget):
     def count(self, *_):
         if not self.busy:
             n = self.model.rowCount(self.grid.rootIndex())
+            selected = len(self.selection())
+            if selected > 1:
+                self.status.setText(f"{selected} selected   ·   Ctrl+C to copy")
+                return
             self.status.setText(
                 f"{n} item{'s' if n != 1 else ''}    ·    Space to preview    ·    Ctrl+F to search    ·    Ctrl+L for location"
             )
@@ -629,21 +790,45 @@ class Files(QWidget):
     def hidden(self):
         self.model.setFilter(self.model.filter() ^ QDir.Hidden)
 
+    def selection(self):
+        view = self.views.currentWidget()
+        if view is None:
+            return []
+        paths = [
+            Path(self.model.filePath(i))
+            for i in view.selectionModel().selectedIndexes()
+            if i.column() == 0
+        ]
+        return [p for p in paths if p.parent == self.path]
+
     def selected(self):
-        rows = self.views.currentWidget().selectionModel().selectedIndexes()
-        if rows:
-            path = Path(self.model.filePath(rows[0]))
-            if path.parent == self.path:
-                return path
+        paths = self.selection()
+        return paths[0] if len(paths) == 1 else None
 
     def actions(self, point=None):
         menu = QMenu(self)
+        if point is not None:
+            view = self.views.currentWidget()
+            index = view.indexAt(point)
+            if not index.isValid():
+                view.clearSelection()
+            elif not view.selectionModel().isSelected(index):
+                view.setCurrentIndex(index)
         selected = self.selected()
+        if len(self.selection()) > 1:
+            menu.addAction("Copy selection   Ctrl+C", self.copy)
         if selected:
             menu.addAction("Open", lambda: self.open(selected))
             menu.addAction("Preview    Space", self.preview)
             menu.addAction("Get Info    Ctrl+I", self.info)
-            if selected.name.lower().endswith(ops.ARCHIVES):
+            if selected.is_dir():
+                menu.addAction(
+                    "Open in new tab", lambda: (self.new_tab(), self.go(selected))
+                )
+            if selected.is_file() and selected.name.lower().endswith(ops.ARCHIVES):
+                menu.addAction(
+                    "Restore in Server Manager…", lambda: self.send_to_restore(selected)
+                )
                 menu.addAction(
                     "Extract here",
                     lambda: self.run(
@@ -699,20 +884,25 @@ class Files(QWidget):
                 self.guard(lambda: ops.unique_move(path, ops.child(path.parent, name)))
 
     def copy(self):
-        if path := self.selected():
+        paths = self.selection()
+        if paths:
             data = QMimeData()
-            data.setUrls([QUrl.fromLocalFile(str(path))])
+            data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
             QApplication.clipboard().setMimeData(data)
-            self.status.setText("Copied " + path.name)
+            self.status.setText(f"{len(paths)} items ready to paste.")
 
     def paste(self):
         data = QApplication.clipboard().mimeData()
         urls = data.urls() if data else []
-        if len(urls) != 1 or not urls[0].isLocalFile():
-            self.warn("Copy one local file or folder first.")
+        if not urls or not all(u.isLocalFile() for u in urls):
+            self.warn("Copy local files or folders first.")
             return
-        path, folder = Path(urls[0].toLocalFile()), self.path
-        self.run("Copying " + path.name, lambda: ops.copy(path, folder))
+        paths, folder = [Path(u.toLocalFile()) for u in urls], self.path
+        self.run(
+            f"Copying {len(paths)} items",
+            lambda: ops.copy_selection(paths, folder),
+            lambda count: self.status.setText(f"Copied {count} items to {folder}"),
+        )
 
     def confirm(self, message):
         box = QMessageBox(self)
@@ -758,7 +948,22 @@ class Files(QWidget):
         if path.is_dir():
             self.go(path)
         elif path.name.lower().endswith(ops.ARCHIVES):
-            if self.confirm(f"Extract {path.name} into a new folder here?"):
+            box = QMessageBox(self)
+            box.setWindowTitle("Open archive")
+            box.setTextFormat(Qt.PlainText)
+            box.setText(path.name)
+            box.setInformativeText(
+                "Extract to a new folder here or review a backup in Server Manager."
+            )
+            restore = box.addButton("Restore…", QMessageBox.ActionRole)
+            extract = box.addButton("Extract here", QMessageBox.AcceptRole)
+            box.setDefaultButton(box.addButton(QMessageBox.Cancel))
+            box.exec()
+            action = box.clickedButton()
+            box.deleteLater()
+            if action == restore:
+                self.send_to_restore(path)
+            elif action == extract:
                 self.run("Extracting", lambda: ops.extract(path), self.go)
         elif (
             not path.is_file()

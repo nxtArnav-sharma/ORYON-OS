@@ -120,7 +120,11 @@ class FilesOpsTests(unittest.TestCase):
             self.assertEqual(volume.device, "/dev/sdb2")
             with self.assertRaises(ValueError):
                 ops.eject(volume)
-            ops.toggle_volume(volume)
+            current = run.return_value
+            rows[1]["children"][1]["mountpoints"] = ["/media/user/MyDrive"]
+            run.side_effect = [current, "", json.dumps({"blockdevices": rows})]
+            self.assertEqual(ops.toggle_volume(volume)[0].mount, "/media/user/MyDrive")
+            run.side_effect = None
             run.assert_any_call(
                 "udisksctl",
                 "mount",
@@ -128,11 +132,13 @@ class FilesOpsTests(unittest.TestCase):
                 "nosuid,nodev,noexec",
                 "--block-device",
                 "/dev/sdb2",
+                "--no-user-interaction",
                 timeout=45,
             )
             run.return_value = json.dumps({"blockdevices": []})
             with self.assertRaises(ValueError):
                 ops.toggle_volume(volume)
+            rows[1]["children"][1]["mountpoints"] = [None]
             rows[1]["children"].pop(0)
             run.return_value = json.dumps({"blockdevices": rows})
             (ready,) = ops.devices()
@@ -159,6 +165,10 @@ class FileWindowTests(unittest.TestCase):
             self.assertIs(files.open_files(desktop), view)
             view.new_tab()
             view.go(root.parent)
+            view.travel(False)
+            self.assertEqual(view.path, root)
+            view.travel(True)
+            self.assertEqual(view.path, root.parent)
             view.tabs.setCurrentIndex(0)
             self.assertEqual(view.path, root)
             self.assertEqual(view.tabs.count(), 2)

@@ -58,7 +58,9 @@ def verify(file):
         c.check(z.getinfo(INDEX).file_size < 32 * 1024**2, "Index too large.")
         manifest = json.loads(z.read(INDEX))
         c.check(
-            manifest.get("format") == 1 and isinstance(manifest.get("files"), dict),
+            isinstance(manifest, dict)
+            and manifest.get("format") == 1
+            and isinstance(manifest.get("files"), dict),
             "Unknown backup format.",
         )
         files = manifest["files"]
@@ -155,7 +157,7 @@ def shutdown_snapshot(name):
     return _snapshot(name, kind="shutdown")
 
 
-def recover(source, name, port):
+def recover(source, name, port, *, raw=None):
     target = c.path(name)
     c.check(not target.exists(), "Choose a new server name.")
     c.check(
@@ -166,17 +168,43 @@ def recover(source, name, port):
     with tempfile.TemporaryDirectory(dir=c.SERVERS.parent) as d:
         stage = Path(d) / "profile"
         stage.mkdir(mode=0o700)
-        worlds.extract(source, stage)
-        verify(source)
-        manifest = json.loads((stage / INDEX).read_bytes())
-        for file in _files(stage):
-            with file.open("rb") as src:
-                c.check(
-                    hashlib.file_digest(src, "sha256").hexdigest()
-                    == manifest["files"][file.relative_to(stage).as_posix()],
-                    "Archive changed during restore.",
-                )
-        (stage / INDEX).unlink()
+        if raw is not None:
+            c.check(
+                raw.kind == "Modded server" and Path(source) == raw.unchanged(),
+                "Invalid server archive.",
+            )
+            unpacked = Path(d) / "incoming"
+            unpacked.mkdir()
+            worlds.extract(source, unpacked)
+            raw.unchanged()
+            game = stage / "game"
+            (unpacked / raw.base).rename(game)
+            args = game / raw.loader
+            c.check(args.stat().st_size <= 1024**2, "Invalid loader arguments.")
+            text = args.read_text()
+            match = re.search(r"(?m)^--fml\.mcVersion(?:=|\s+)([\w.+-]+)\s*$", text)
+            c.check(match, "Could not read the Minecraft version from the loader.")
+            software = "NeoForge" if "neoforged/" in raw.loader else "Forge"
+            (stage / "java-args").write_text(raw.loader)
+            (stage / "instance.json").write_text(
+                json.dumps(dict(software=software, version=match[1], ram=6144))
+            )
+            c.check((game / "world/level.dat").is_file(), "Missing world.")
+        else:
+            worlds.extract(source, stage)
+            verify(source)
+            manifest = json.loads((stage / INDEX).read_bytes())
+            for file in _files(stage):
+                with file.open("rb") as src:
+                    c.check(
+                        hashlib.file_digest(src, "sha256").hexdigest()
+                        == manifest["files"][file.relative_to(stage).as_posix()],
+                        "Archive changed during restore.",
+                    )
+            (stage / INDEX).unlink()
+        c.check(
+            (stage / "instance.json").stat().st_size <= 65536, "Invalid server profile."
+        )
         cfg = json.loads((stage / "instance.json").read_bytes())
         c.check(
             cfg["software"] in c.TYPES
@@ -197,6 +225,7 @@ def recover(source, name, port):
         # Copies require fresh consent. Avoid opening an imported RCON or query listener.
         (stage / "game/eula.txt").unlink(missing_ok=True)
         props = stage / "game/server.properties"
+        c.check(props.stat().st_size <= 16 * 1024**2, "Oversized server.properties.")
         text = props.read_text(encoding="latin1")
         props.write_text(
             text
@@ -204,7 +233,9 @@ def recover(source, name, port):
             encoding="latin1",
         )
         c.check(not target.exists(), "Destination already exists.")
-        stage.rename(target)
+        from .files_ops import unique_move
+
+        unique_move(stage, target)
     return name
 
 

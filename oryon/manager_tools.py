@@ -170,13 +170,9 @@ class ManagerTools:
         from .desktop import btn, label, number, row
 
         if not source:
-            archive = QFileDialog.getOpenFileName(
-                self, "Trusted ORYON server backup", "", "ZIP (*.zip)"
-            )[0]
-            if not archive:
-                return
+            return self.choose_backup()
         d = QDialog(self)
-        d.setWindowTitle("Duplicate " + source if source else "Recover server")
+        d.setWindowTitle("Duplicate " + source)
         form = QFormLayout(d)
         d.setMinimumWidth(440)
         name = QLineEdit()
@@ -198,13 +194,197 @@ class ManagerTools:
         if d.exec():
             target, p = name.text(), port.value()
             self.work(
-                lambda: (
-                    vault.clone(source, target, p)
-                    if source
-                    else vault.recover(archive, target, p)
-                ),
+                lambda: vault.clone(source, target, p),
                 self.reload,
             )
+        d.deleteLater()
+
+    def restore_section(self, layout, n):
+        from . import worlds
+        from .desktop import btn, label, row
+
+        layout.addWidget(label("Restore", "section"))
+        layout.addWidget(
+            label(
+                "Choose a backup or drop it here. Review the contents and destination before making changes.",
+                "hint",
+            )
+        )
+        layout.addLayout(
+            row(
+                btn("Choose backup…", self.choose_backup, "primary"),
+                btn("Browse USB drives", self.browse_drives),
+                None,
+            )
+        )
+        layout.addWidget(
+            label(
+                "ORYON full ZIP   ·   Forge / NeoForge server   ·   Java world   •   ZIP, TAR, RAR or 7z",
+                "hint",
+            )
+        )
+        if not n:
+            layout.addWidget(
+                label(
+                    "Full backups restore into a new server. For a world alone, create a destination server first.",
+                    "hint",
+                )
+            )
+            layout.addLayout(row(btn("New server", self.new), None))
+            return
+        self.full_backups(layout, n)
+
+        def saved(path):
+            self.showpage("Backups")
+            QMessageBox.information(self, "World backup verified", str(path))
+
+        layout.addLayout(
+            row(
+                btn(
+                    "Create world ZIP",
+                    lambda: self.work(lambda: worlds.backup(n), saved),
+                ),
+                btn("Open backup folder", lambda: self.files(c.BACKUPS / n)),
+                None,
+            )
+        )
+        layout.addWidget(
+            label(
+                "Stop the server before backing up. Use Full ZIP for split dimensions.",
+                "hint",
+            )
+        )
+        for file in sorted((c.BACKUPS / n).glob("*.zip"), reverse=True)[:8]:
+            layout.addLayout(
+                row(
+                    label(file.name, "hint"),
+                    None,
+                    btn("Restore…", lambda p=file: self.review_backup(p)),
+                )
+            )
+
+    def browse_drives(self):
+        window = self.files()
+        if window:
+            window.show_drives()
+
+    def choose_backup(self):
+        path = QFileDialog.getOpenFileName(
+            self,
+            "Restore a server or world",
+            str(Path.home() / "Downloads"),
+            "Backups (*.zip *.tar.gz *.tgz *.tar *.tar.xz *.tar.bz2 *.rar *.7z);;All files (*)",
+        )[0]
+        if path:
+            self.review_backup(path)
+
+    def review_backup(self, path):
+        from . import imports
+
+        if self.job:
+            return QMessageBox.information(
+                self, "Restore", "Wait for the current task to finish."
+            )
+        self.work(lambda: imports.inspect(path), self.restore_dialog)
+
+    def restore_dialog(self, backup):
+        from . import worlds
+        from .desktop import btn, combo, label, number, row
+
+        d = QDialog(self.window)
+        d.setWindowTitle("Restore backup")
+        d.setMinimumWidth(min(520, self.screen().availableGeometry().width() - 50))
+        form = QFormLayout(d)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setSpacing(12)
+        form.addRow(label(backup.kind, "section"))
+        form.addRow(label(backup.source.name))
+        form.addRow(
+            label(
+                f"{backup.count:,} files    ·    {backup.size / 2**20:,.1f} MiB unpacked",
+                "hint",
+            )
+        )
+        world = backup.kind == "Java world"
+        go = btn(
+            "Restore world" if world else "Restore as new server", d.accept, "primary"
+        )
+        go.setAutoDefault(False)
+        if world:
+            servers = c.names()
+            target = combo(servers)
+            target.setCurrentText(self.current)
+            form.addRow("Destination", target)
+            form.addRow(
+                label(
+                    "Stop the destination server first. Its current default world will be backed up before replacement."
+                    if servers
+                    else "Create a server first, then select this world again.",
+                    "hint",
+                )
+            )
+            go.setEnabled(bool(servers))
+        else:
+            candidate = (
+                re.sub(
+                    r"[^A-Za-z0-9_-]+",
+                    "-",
+                    backup.source.name.split(".")[0].split("-full")[0],
+                ).strip("-_")[:40]
+                or "Restored"
+            )
+            name = QLineEdit(
+                candidate if candidate not in c.names() else candidate + "-copy"
+            )
+            ports = {c.config(x)["port"] for x in c.names()}
+            port = number(
+                backup.port
+                if backup.port and backup.port not in ports
+                else next((v for v in range(25565, 65536) if v not in ports), 25565),
+                1024,
+                65535,
+            )
+            form.addRow("New server name", name)
+            form.addRow("Local port", port)
+            form.addRow(
+                label(
+                    "Creates a stopped, localhost-only copy with online authentication. Offline player inventories may need UUID migration. Review settings and the EULA before starting.",
+                    "hint",
+                )
+            )
+            trusted = QCheckBox("I trust the server code and mods in this backup")
+            trusted.setStyleSheet(
+                "QCheckBox::indicator {width:16px;height:16px;border:1px solid #9195aa;"
+                "border-radius:4px;background:#252839;}"
+                "QCheckBox::indicator:checked {background:#6055d9;border:2px solid #bdb8ff;}"
+            )
+            trusted.toggled.connect(go.setEnabled)
+            go.setEnabled(False)
+            form.addRow(trusted)
+        cancel = btn("Cancel", d.reject)
+        cancel.setDefault(True)
+        form.addRow(row(cancel, None, go))
+        if d.exec() and go.isEnabled():
+            if world:
+                n = target.currentText()
+
+                def restored(previous):
+                    self.showpage("Backups")
+                    QMessageBox.information(
+                        self,
+                        "World restored",
+                        f"Restored to {n}."
+                        + (f"\nPrevious world saved to {previous}" if previous else ""),
+                    )
+
+                self.work(lambda: worlds.restore(n, backup.unchanged()), restored)
+            else:
+                n, p = name.text().strip(), port.value()
+                raw = backup if backup.kind == "Modded server" else None
+                self.work(
+                    lambda: vault.recover(backup.unchanged(), n, p, raw=raw),
+                    self.reload,
+                )
         d.deleteLater()
 
     def full_backups(self, layout, n):
@@ -253,8 +433,14 @@ class ManagerTools:
             key=lambda f: f.stat().st_mtime,
             reverse=True,
         )[:3]:
-            layout.addWidget(
-                label(f"{p.name}    ·    {p.stat().st_size / 2**20:.1f} MiB", "hint")
+            layout.addLayout(
+                row(
+                    label(
+                        f"{p.name}    ·    {p.stat().st_size / 2**20:.1f} MiB", "hint"
+                    ),
+                    None,
+                    btn("Restore…", lambda file=p: self.review_backup(file)),
+                )
             )
         layout.addWidget(label("Single world", "section"))
 

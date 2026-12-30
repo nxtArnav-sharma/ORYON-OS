@@ -269,10 +269,6 @@ def save_options(name, changes):
 
 def launcher(name):
     root = path(name)
-    if (root / "game/quilt-server-launch.jar").is_file():
-        return ["-jar", "quilt-server-launch.jar"]
-    if (root / "game/server.jar").is_file():
-        return ["-jar", "server.jar"]
     if (root / "java-args").is_file():
         arg = (root / "java-args").read_text().strip()
         check(
@@ -284,6 +280,10 @@ def launcher(name):
         )
         check((root / "game" / arg).is_file(), "Missing loader arguments.")
         return ["@" + arg]
+    if (root / "game/quilt-server-launch.jar").is_file():
+        return ["-jar", "quilt-server-launch.jar"]
+    if (root / "game/server.jar").is_file():
+        return ["-jar", "server.jar"]
     return []
 
 

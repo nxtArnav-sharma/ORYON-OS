@@ -1,4 +1,4 @@
-//! Read-only file discovery and ZIP preflight. No privileged operations or writes.
+//! Unprivileged browsing, archive checks and copying into a private staging folder.
 use crate::Result;
 use serde_json::{json, Value};
 use std::fs;
@@ -11,6 +11,8 @@ pub fn run(action: &str) -> crate::Result<()> {
     let input = crate::request(16 * 1024 * 1024)?;
     let result = match action {
         "search" => search(&input),
+        "stage-copy" => stage_copy(&input),
+        "inspect" => inspect(&input),
         "backup" | "restore" => world(&input, action == "restore"),
         "archive" => archive(&input),
         "volumes" => volumes(&input),
@@ -57,7 +59,7 @@ fn volumes(input: &Value) -> Result<Value> {
         .as_array()
         .ok_or("Missing block devices.")?
     {
-        if disk["tran"] != "usb" || disk["type"] != "disk" {
+        if (disk["tran"] != "usb" && disk["usb_path"] != true) || disk["type"] != "disk" {
             continue;
         }
         let disk_name = disk["name"].as_str().unwrap_or_default();
@@ -80,6 +82,12 @@ fn volumes(input: &Value) -> Result<Value> {
         for part in parts {
             let device = part["name"].as_str().unwrap_or_default();
             let uuid = part["uuid"].as_str().unwrap_or_default();
+            if matches!(
+                part["parttype"].as_str(),
+                Some("c12a7328-f81f-11d2-ba4b-00a0c93ec93b" | "0xef")
+            ) {
+                continue;
+            }
             let mut points = mounts(part);
             let mount = points.next().unwrap_or_default();
             if !sd_device(device, true)
@@ -292,6 +300,111 @@ fn archive(input: &Value) -> Result<Value> {
     Ok(json!({"count":rows.len(),"bytes":bytes}))
 }
 
+/// Plan the restore from relative archive names only. Never extract on inspection.
+fn inspect(input: &Value) -> Result<Value> {
+    let summary = archive(input)?;
+    let entries = input["files"].as_array().ok_or("Missing archive members")?;
+    let mut levels = Vec::new();
+    let mut full = false;
+    let mut split = false;
+    for entry in entries {
+        let name = entry[0].as_str().ok_or("Invalid entry")?;
+        let path = Path::new(name);
+        if name == "oryon-backup.json" {
+            full = true;
+        }
+        if path.file_name().is_some_and(|s| s == "level.dat") && entry[1].as_u64().unwrap_or(0) > 0
+        {
+            levels.push(name);
+        }
+        split |= path.components().any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some("world_nether" | "world_the_end")
+            )
+        });
+    }
+    if !full && (levels.len() != 1 || split) {
+        return Err(if levels.is_empty() {
+            "No Java world found. Choose an archive containing level.dat."
+        } else {
+            "Multiple worlds or split dimensions. Choose a single world or an ORYON full backup."
+        }
+        .into());
+    }
+    Ok(json!({"full":full, "level":levels.first(), "bytes":summary["bytes"]}))
+}
+
+/// Copy only new regular files. Publication and cleanup are handled by the caller.
+fn stage_copy(input: &Value) -> Result<Value> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let stage = root(input)?;
+    let info = stage.symlink_metadata()?;
+    if info.uid() != unsafe { libc::geteuid() } || stage.read_dir()?.next().is_some() {
+        return Err("Expected a private empty staging folder.".into());
+    }
+    let sources = input["sources"].as_array().ok_or("Missing selection")?;
+    if sources.is_empty() || sources.len() > 4096 {
+        return Err("Select 1 to 4096 items.".into());
+    }
+    let mut pending = Vec::new();
+    for item in sources {
+        let source = Path::new(item.as_str().ok_or("Expected source path")?);
+        let name = source.file_name().ok_or("Select a file or folder.")?;
+        if !source.is_absolute() || stage.starts_with(source.canonicalize()?) {
+            return Err("Cannot copy into the source.".into());
+        }
+        pending.push((
+            source.to_owned(),
+            stage.join(name),
+            source.symlink_metadata()?.dev(),
+        ));
+    }
+    let mut files = 0u64;
+    let mut dirs = std::collections::HashSet::new();
+    let mut bytes = 0u64;
+    while let Some((src, dst, dev)) = pending.pop() {
+        let initial = src.symlink_metadata()?;
+        if initial.dev() != dev {
+            return Err("Copy mounted folders separately.".into());
+        }
+        if initial.is_dir() {
+            if !dirs.insert((initial.dev(), initial.ino())) {
+                return Err("Repeated or recursive folder.".into());
+            }
+            fs::create_dir(&dst)?;
+            for entry in src.read_dir()? {
+                let entry = entry?;
+                pending.push((entry.path(), dst.join(entry.file_name()), dev));
+            }
+        } else if initial.is_file() {
+            let mut from = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&src)?;
+            let actual = from.metadata()?;
+            if !actual.is_file() || actual.ino() != initial.ino() || actual.dev() != dev {
+                return Err("Source changed.".into());
+            }
+            let mut to = fs::File::options()
+                .create_new(true)
+                .write(true)
+                .mode(initial.mode() & 0o777)
+                .open(&dst)?;
+            let size = std::io::copy(&mut from, &mut to)?;
+            if size != actual.len() || from.metadata()?.modified()? != actual.modified()? {
+                return Err("Source changed during copy.".into());
+            }
+            to.set_modified(actual.modified()?)?;
+            files += 1;
+            bytes += size;
+        } else {
+            return Err("Cannot copy links or special files.".into());
+        }
+    }
+    Ok(json!({"files":files,"bytes":bytes}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +419,23 @@ mod tests {
         }
         input["files"][1] = json!(["ok", u64::MAX]);
         assert!(archive(&input).is_err());
+    }
+
+    #[test]
+    fn staged_folder_copy() {
+        let base = std::env::temp_dir().join(format!("oryon-copy-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let stage = base.join("stage");
+        let src = base.join("world");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("level.dat"), b"data").unwrap();
+        assert!(stage_copy(&json!({"root":stage,"sources":[base]})).is_err());
+        let req = json!({"root":stage,"sources":[src]});
+        assert_eq!(stage_copy(&req).unwrap(), json!({"files":1,"bytes":4}));
+        assert_eq!(fs::read(stage.join("world/level.dat")).unwrap(), b"data");
+        assert!(stage_copy(&req).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

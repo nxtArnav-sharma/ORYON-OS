@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import content, host, network, playit, profiles, system, updates, worlds
+from . import content, files_ops, host, network, playit, profiles, system, updates
 from . import core as c
 from .manager_tools import ManagerTools
 from .shell import Shell
@@ -409,7 +409,18 @@ class Window(ManagerTools, Shell):
             allow_preview = experimental.isChecked() and args[1] in ("Folia", "Paper")
             self.work(provision, created)
 
+    def backup_drop(self, event):
+        urls = event.mimeData().urls()
+        if self.view == "Backups" and len(urls) == 1 and urls[0].isLocalFile():
+            path = urls[0].toLocalFile()
+            if path.lower().endswith(files_ops.ARCHIVES):
+                return path
+
     def dragEnterEvent(self, event):
+        if self.backup_drop(event):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            return
         if (
             self.current
             and self.view in ("Files", "Content")
@@ -422,6 +433,10 @@ class Window(ManagerTools, Shell):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if path := self.backup_drop(event):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            return self.review_backup(path)
         n = self.current
         if not n or self.view not in ("Files", "Content"):
             return
@@ -577,6 +592,7 @@ class Window(ManagerTools, Shell):
 
     def content_view(self, layout, n):
         from PySide6.QtWidgets import QButtonGroup, QListWidgetItem, QStackedWidget
+
         from .curseforge import LOADERS
 
         cfg = c.config(n)
@@ -1044,6 +1060,8 @@ class Window(ManagerTools, Shell):
                 "CurseForge requires an approved key. Only projects permitting distribution are offered."
             )
 
+        elif key == "Backups":
+            self.restore_section(layout, n)
         elif not n:
             layout.addWidget(Landscape(height=142))
             hint("Create a server before accessing " + key.lower() + ".")
@@ -1336,38 +1354,6 @@ class Window(ManagerTools, Shell):
             self.refresh()
             self.watch_log()
             return
-        elif key == "Backups":
-            self.full_backups(layout, n)
-            hint(
-                "Stop the server first. Use a full ZIP for split dimensions. Only restore trusted archives."
-            )
-
-            def restore():
-                f = QFileDialog.getOpenFileName(
-                    self, "Restore world", "", "World (*.tar.gz *.tgz *.zip *.rar *.7z)"
-                )[0]
-                if f and confirm(
-                    "Replace the default world? A safety ZIP will be created first."
-                ):
-                    self.work(lambda: worlds.restore(n, f), lambda _: info("Restored"))
-
-            layout.addLayout(
-                row(
-                    btn(
-                        "Create ZIP",
-                        lambda: self.work(lambda: worlds.backup(n), info),
-                        "primary",
-                    ),
-                    btn("Restore archive…", restore),
-                )
-            )
-            hint(str(c.BACKUPS / n))
-            layout.addWidget(
-                btn("Open backup folder", lambda: self.files(c.BACKUPS / n))
-            )
-            for f in sorted((c.BACKUPS / n).glob("*.zip"), reverse=True)[:8]:
-                layout.addWidget(label(f.name))
-
         layout.addStretch()
         self.scroll.verticalScrollBar().setValue(0)
 
@@ -1390,7 +1376,7 @@ def run(settings_only=False):
     w = Window()
     if os.getenv("ORYON_SHELL") == "1":
         app.setQuitOnLastWindowClosed(False)
-        from . import hotkeys, lockscreen, laptop, recovery
+        from . import hotkeys, laptop, lockscreen, recovery
 
         hotkeys.activate(w)
         lockscreen.start(w)

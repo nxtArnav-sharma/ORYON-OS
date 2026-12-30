@@ -20,6 +20,12 @@ foot
 falkon
 network-manager
 pcmanfm-qt
+udisks2
+polkitd
+ntfs-3g
+exfatprogs
+gvfs
+libglib2.0-bin
 sudo
 git
 openjdk-21-jdk-headless
