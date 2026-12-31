@@ -169,11 +169,9 @@ class ServerManager(Window):
     def restore_app(self):
         if not self.view:
             self.reload()
-        if self.window.isMinimized():
-            self.window.showNormal()
-        self.window.show()
-        self.window.raise_()
-        self.window.activateWindow()
+        from .windows import present
+
+        present(self.window)
         if not self.timer.isActive():
             self.timer.start()
         send("visible", True)

@@ -1,11 +1,12 @@
 //! Desktop services and separate root-staged account transition. Newline-framed JSON on stdout.
-//! No server control, persistent credentials or listening sockets.
+//! The explicit gateway action is an opt-in loopback service.
 mod account;
 mod activity;
 mod backup;
 mod desktop;
 mod device;
 mod files;
+mod gateway;
 mod monitor;
 mod server;
 use inotify::{EventMask, Inotify, WatchMask};
@@ -214,6 +215,9 @@ fn main() -> Result<()> {
         }
     }
     match args.as_slice() {
+        [op, path, python, package] if op == "gateway" => {
+            gateway::run(Path::new(path), Path::new(python), Path::new(package))?
+        }
         [op] if op == "version" => send(env!("CARGO_PKG_VERSION"))?,
         [op] if op == "monitor" => monitor::stream()?,
         [op, path] if op == "inventory" => send(&monitor::inventory(Path::new(path))?)?,

@@ -223,6 +223,9 @@ class ManagerTools:
                 "hint",
             )
         )
+        from . import server_actions
+
+        server_actions.deleted(self, layout)
         if not n:
             layout.addWidget(
                 label(
@@ -232,6 +235,9 @@ class ManagerTools:
             )
             layout.addLayout(row(btn("New server", self.new), None))
             return
+        from . import history
+
+        history.panel(self, layout, n)
         self.full_backups(layout, n)
 
         def saved(path):

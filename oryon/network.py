@@ -181,11 +181,14 @@ def install(name, experimental=False):
     cfg = c.config(name)
     c.check(not c.launcher(name), "A launcher is already installed.")
     c.stopped(name)
+    install_into(c.path(name), cfg, experimental)
+    c.check(c.launcher(name), "Missing launcher.")
+
+
+def install_into(root, cfg, experimental=False):
     if cfg["software"] in ("Quilt", "Spigot", "CraftBukkit"):
-        return build_server(name, cfg)
+        return build_server(root, cfg)
     if cfg["software"] in ("Forge", "NeoForge"):
-        c.stopped(name)
-        root = c.path(name)
         game = root / "game"
         url, alg = loader_url(cfg["software"], cfg["version"])
         digest = fetch(url + "." + alg).read(128).decode().split()[0]
@@ -204,10 +207,9 @@ def install(name, experimental=False):
         files = list(game.glob("libraries/net/*/*/*/unix_args.txt"))
         c.check(len(files) == 1, "Expected a modern loader. See installer.log.")
         (root / "java-args").write_text(files[0].relative_to(game).as_posix())
-        c.launcher(name)
         return
     url, alg, digest = resolve(cfg["software"], cfg["version"], experimental)
-    download(url, c.path(name) / "game/server.jar", alg, digest)
+    download(url, root / "game/server.jar", alg, digest)
 
 
 def update():
@@ -269,8 +271,8 @@ def search(name, query, provider, kind="Automatic"):
     return [(i["title"], i["project_id"]) for i in get(url)["hits"]]
 
 
-def build_server(name, cfg):
-    root = c.path(name).resolve()
+def build_server(root, cfg):
+    root = root.resolve()
     kind = cfg["software"]
     version = cfg["version"]
     args = _plan(kind, version)

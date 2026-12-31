@@ -126,7 +126,10 @@ def names():
 
 def create(name, software, version, port, ram, jar=None):
     p = path(name)
+    from . import lobby
+
     assigned = [config(n)["port"] for n in names()]
+    assigned += [d["port"] for n in names() if (d := lobby.values(n))["enabled"]]
     instance = {"software": software, "version": version, "port": port, "ram": ram}
     plan = server_plan("profile", name=name, assigned=assigned, **instance)
     if plan is None:
@@ -208,16 +211,19 @@ def stopped(name):
 
 @contextmanager
 def server_lock(name):
-    with (path(name) / ".lock").open("a") as lock:
-        if os.name == "posix":
-            import fcntl
+    root = path(name)
+    if os.name != "posix":
+        # The Windows preview has no Linux user services or flock.
+        check(root.is_dir(), "Server does not exist.")
+        yield
+        return
+    import fcntl
 
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise ValueError(
-                    "Server already has an operation in progress."
-                ) from exc
+    with (root / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Server already has an operation in progress.") from exc
         yield
 
 
@@ -316,6 +322,15 @@ def _start(name):
     cfg = config(name)
     from .host import headroom, java
 
+    from .options import flags
+
+    extra = flags(cfg.get("jvm", ""))
+    if not any(
+        x in extra for x in ("-XX:+UseG1GC", "-XX:+UseParallelGC", "-XX:+UseZGC")
+    ):
+        extra.append("-XX:+UseG1GC")
+    if cfg.get("timezone"):
+        extra.append("-Duser.timezone=" + cfg["timezone"])
     runtime = java(cfg)
     headroom(name, cfg)
     args = launcher(name)
@@ -370,12 +385,16 @@ def _start(name):
             "-Xms256M",
             f"-Xmx{cfg['ram']}M",
             "-XX:+ExitOnOutOfMemoryError",
-            "-XX:+UseG1GC",
+            *extra,
             *args,
+            *(["--forceUpgrade"] if (path(name) / "optimize").exists() else []),
+            *(["--bonusChest"] if (path(name) / "bonus").exists() else []),
         ],
         check=True,
         timeout=10,
     )
+    for marker in ("optimize", "bonus"):
+        (path(name) / marker).unlink(missing_ok=True)
 
 
 def command(name, line):

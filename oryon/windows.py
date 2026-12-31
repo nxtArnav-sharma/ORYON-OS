@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 _APPS = {
+    "org.oryonos.servermanager": "block",
     "foot": "terminal",
     "footclient": "terminal",
     "pcmanfm-qt": "folder",
@@ -194,3 +195,18 @@ class Tracker:
                 del self._pending[target]
                 self._windows.pop(target, None)
                 self._socket.sendall(_message(target, 7))  # destroy
+
+
+def present(window):
+    """Wayland has no xdg_toplevel unminimize. Remap parked surfaces."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+
+    if window.isMinimized():
+        state = window.windowState() & ~Qt.WindowMinimized
+        if QGuiApplication.platformName().startswith("wayland"):
+            window.hide()
+        window.setWindowState(state)
+    window.show()
+    window.raise_()
+    window.activateWindow()

@@ -158,7 +158,15 @@ def shutdown_snapshot(name):
 
 
 def recover(source, name, port, *, raw=None):
+    from . import lobby
+
     target = c.path(name)
+    c.check(
+        all(
+            not d["enabled"] or d["port"] != port for d in map(lobby.values, c.names())
+        ),
+        "Port unavailable.",
+    )
     c.check(not target.exists(), "Choose a new server name.")
     c.check(
         1024 <= port <= 65535 and all(c.config(n)["port"] != port for n in c.names()),

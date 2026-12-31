@@ -55,11 +55,9 @@ def open_files(desktop, path=None):
         window = desktop.files_window = Files(desktop)
     if path:
         window.go(path)
-    if window.isMinimized():
-        window.showNormal()
-    window.show()
-    window.raise_()
-    window.activateWindow()
+    from .windows import present
+
+    present(window)
     return window
 
 
@@ -904,6 +902,10 @@ class Files(QWidget):
             menu.addAction("Copy selection   Ctrl+C", self.copy)
         if selected:
             menu.addAction("Open", lambda: self.open(selected))
+            if selected.is_file():
+                menu.addAction(
+                    "Edit in Notepad", lambda: self.desktop.open_editor(selected)
+                )
             menu.addAction("Preview    Space", self.preview)
             menu.addAction("Get Info    Ctrl+I", self.info)
             if selected.is_dir():
@@ -927,6 +929,7 @@ class Files(QWidget):
             menu.addSeparator()
         menu.addAction("Paste copy    Ctrl+V", self.paste)
         menu.addAction("New folder    Ctrl+Shift+N", self.mkdir)
+        menu.addAction("New text file", self.new_text)
         hidden = menu.addAction("Show hidden files    Ctrl+H", self.hidden)
         hidden.setCheckable(True)
         hidden.setChecked(bool(self.model.filter() & QDir.Hidden))
@@ -985,6 +988,19 @@ class Files(QWidget):
             box.exec()
 
         self.run("Measuring", lambda: ops.inventory(path), show)
+
+    def new_text(self):
+        name, ok = QInputDialog.getText(
+            self, "New text file", "Name", text="Untitled.txt"
+        )
+        if ok:
+
+            def create():
+                path = ops.child(self.path, name)
+                path.touch(exist_ok=False)
+                self.desktop.open_editor(path)
+
+            self.guard(create)
 
     def mkdir(self):
         name, ok = QInputDialog.getText(self, "New folder", "Name")
@@ -1059,6 +1075,8 @@ class Files(QWidget):
         dlg.deleteLater()
 
     def open(self, path):
+        from .editor import TEXT
+
         if path.is_dir():
             self.go(path)
         elif path.name.lower().endswith(ops.ARCHIVES):
@@ -1072,6 +1090,8 @@ class Files(QWidget):
             in (".desktop", ".sh", ".py", ".jar", ".exe", ".bat", ".cmd")
         ):
             self.guard(lambda: self.show_preview(path))
+        elif path.suffix.lower() in TEXT:
+            self.desktop.open_editor(path)
         elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             self.warn("No application is available to open this file.")
 

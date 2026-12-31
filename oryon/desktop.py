@@ -510,6 +510,8 @@ class Window(ManagerTools, Shell):
                 self.showpage(self.view)
 
     def server_list(self, layout):
+        from . import server_actions
+
         self.list_refresh = time.monotonic()
         self.card_states = {}
         if not c.names():
@@ -537,7 +539,7 @@ class Window(ManagerTools, Shell):
             box.addWidget(Landscape(i % 2, 76, 220 if self.width() > 1120 else 134))
             col = QVBoxLayout()
             col.setSpacing(3)
-            col.addWidget(label(name, "value"))
+            col.addWidget(label(cfg.get("display", name), "value"))
             col.addWidget(
                 label(
                     f"{cfg['software']}  ·  {cfg['version']}  ·  {cfg['ram']} MiB",
@@ -546,6 +548,7 @@ class Window(ManagerTools, Shell):
             )
             col.addWidget(label("●  " + state, "ok" if state == "Running" else "muted"))
             box.addLayout(col, 1)
+            box.addWidget(server_actions.shortcuts(self, name))
             box.addWidget(btn("Manage", lambda s=name: self.reload(s), "primary"))
             layout.addWidget(card)
 
@@ -881,7 +884,7 @@ class Window(ManagerTools, Shell):
         self.caption.setText("System Monitor" if key == "Monitor" else "Server Manager")
         head = row(
             label(
-                n
+                c.config(n).get("display", n)
                 if detail
                 else {
                     "Monitor": "System monitor",
@@ -897,6 +900,8 @@ class Window(ManagerTools, Shell):
         if detail or key in ("Backups", "Playit.gg", "Monitor"):
             head.addWidget(btn("Refresh", lambda: self.showpage(key)))
         layout.addLayout(head)
+        from . import lobby
+
         if detail:
             tabs = QHBoxLayout()
             for title in (
@@ -1016,7 +1021,7 @@ class Window(ManagerTools, Shell):
                 )
             )
             for name in c.names():
-                addr = "127.0.0.1:" + str(c.config(name)["port"])
+                addr = lobby.target(name)
                 layout.addLayout(
                     row(
                         label(name),
@@ -1142,33 +1147,9 @@ class Window(ManagerTools, Shell):
                     )
 
             layout.addLayout(row(save, slot, seed, btn("Switch", swap)))
-            layout.addWidget(label("Live game rules", "section"))
-            rule = combo(
-                [
-                    "keepInventory",
-                    "mobGriefing",
-                    "doDaylightCycle",
-                    "doFireTick",
-                    "fallDamage",
-                    "doMobSpawning",
-                ]
-            )
-            state = combo(["true", "false"])
-            rule.setEditable(True)
-            state.setEditable(True)
+            from . import rules
 
-            def change():
-                if not re.fullmatch(
-                    r"[a-zA-Z0-9_:.-]{1,100}", rule.currentText()
-                ) or not re.fullmatch(r"true|false|-?\d{1,10}", state.currentText()):
-                    return info("Enter a game rule and a boolean or integer.")
-                line = "gamerule " + rule.currentText() + " " + state.currentText()
-                self.work(
-                    lambda: c.command(n, line), lambda _: self.showpage("Console")
-                )
-
-            layout.addLayout(row(rule, state, btn("Apply", change)))
-            hint("For Java 1.21.4. Check Console for version-specific rule support.")
+            rules.panel(self, layout, n, slot, info, confirm)
         elif key == "Content":
             self.content_view(layout, n)
             return
@@ -1184,7 +1165,7 @@ class Window(ManagerTools, Shell):
                     btn(
                         "Copy address",
                         lambda: QApplication.clipboard().setText(
-                            f"127.0.0.1:{cfg['port']}"
+                            lobby.values(n)["domain"] or lobby.target(n)
                         ),
                     ),
                 )
@@ -1275,35 +1256,24 @@ class Window(ManagerTools, Shell):
                     ),
                 )
             )
-        elif key == "Options":
-            hint("Edits apply at the next start. Stop the server before saving.")
-            form = QFormLayout()
-            layout.addLayout(form)
-            values = c.options(n)
-            fields = {}
-            for k, spec in c.OPTIONS.items():
-                val = values.get(k, str(spec[0]))
-                if isinstance(spec[0], int):
-                    field = number(
-                        int(val) if val.isdecimal() else spec[0], spec[1], spec[2]
-                    )
-                else:
-                    field = combo(spec)
-                    field.setCurrentText(val)
-                form.addRow(k.replace("-", " ").capitalize(), field)
-                fields[k] = field
+            from . import maintenance
 
-            def save_options():
-                changes = {
-                    k: str(w.value()) if isinstance(w, QSpinBox) else w.currentText()
-                    for k, w in fields.items()
-                }
-                self.work(
-                    lambda: c.save_options(n, changes),
-                    lambda _: info("Server properties saved"),
+            maintenance.panel(self, layout, n, info, confirm)
+            from . import server_actions
+
+            layout.addLayout(
+                row(
+                    label(
+                        "Keep a verified backup before removing this profile.", "hint"
+                    ),
+                    None,
+                    btn("Delete server…", lambda: server_actions.remove(self, n)),
                 )
+            )
+        elif key == "Options":
+            from . import options
 
-            layout.addWidget(btn("Save changes", save_options, "primary"))
+            options.panel(self, layout, n, info, confirm)
         elif key == "Players":
             hint("Use a running Java server. Results appear in Console.")
             player = QLineEdit()
@@ -1347,7 +1317,13 @@ class Window(ManagerTools, Shell):
                     ]
                 )
             )
+            from . import players
+
+            players.panel(self, layout, n, player, info, confirm)
         elif key == "Console":
+            from . import maintenance
+
+            layout.addWidget(btn("Log viewer…", lambda: maintenance.logs(self, n)))
             self.log = QPlainTextEdit()
             self.log.setReadOnly(True)
             layout.addWidget(self.log, 1)
@@ -1390,6 +1366,10 @@ def run(settings_only=False):
         app.setQuitOnLastWindowClosed(False)
         from . import hotkeys, laptop, lockscreen, recovery
 
+        from . import lobby
+        import threading
+
+        threading.Thread(target=lobby.restore, daemon=True).start()
         hotkeys.activate(w)
         lockscreen.start(w)
         laptop.start(w)

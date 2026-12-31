@@ -335,12 +335,9 @@ class SettingsWindow(ControlCenter, QWidget):
         self.query.clear()
         if not resume and (not self.job or not self.view):
             self.showpage(key)
-        if self.isMinimized():
-            self.showNormal()
-        else:
-            self.show()
-        self.raise_()
-        self.activateWindow()
+        from .windows import present
+
+        present(self)
 
     navigate = open_section
 

@@ -264,6 +264,7 @@ class Shell(QWidget):
                 "#172436",
                 self.restore_app,
             ),
+            ("notepad", "Notepad", "#f8bd48", "#c57418", self.open_editor),
             ("folder", "Files", "#52abff", "#2565ce", self.files),
             ("terminal", "Terminal", "#323948", "#13151d", lambda: self.spawn("foot")),
             (
@@ -321,6 +322,7 @@ class Shell(QWidget):
         order = [
             "launcher",
             "folder",
+            "notepad",
             "compass",
             "terminal",
             "block",
@@ -376,9 +378,16 @@ class Shell(QWidget):
             if self.standalone_manager:
                 QShortcut(QKeySequence(key), self.window, activated=fn)
 
+    def open_editor(self, path=None):
+        from .editor import open_editor
+
+        return open_editor(self, path)
+
     def activate_app(self, app):
         key, _, _, _, launch = app
-        if key in ("folder", "terminal", "compass") and self.windows.focus(key):
+        if key in ("block", "folder", "terminal", "compass") and self.windows.focus(
+            key
+        ):
             return
         launch()
 
@@ -386,7 +395,7 @@ class Shell(QWidget):
         key, title, _, _, launch = app
         menu = QMenu(self)
         menu.addAction("Open " + title, lambda: self.activate_app(app))
-        if key in ("folder", "terminal", "compass"):
+        if key in ("block", "folder", "terminal", "compass"):
             menu.addAction("Launch again", launch)
         if key == "block" and (
             self.window.isVisible() or getattr(self, "manager", None)
@@ -1109,6 +1118,10 @@ class Shell(QWidget):
     def session_busy(self):
         return bool(
             getattr(getattr(self, "files_window", None), "busy", False)
+            or (
+                getattr(self, "notepad", None) is not None
+                and self.notepad.has_unsaved()
+            )
             or getattr(self, "_locker", None)
             or getattr(self, "hosting_session", None)
         )

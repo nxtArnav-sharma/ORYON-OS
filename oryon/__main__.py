@@ -33,6 +33,8 @@ def main():
         "stop",
         "logs",
         "server-exit",
+        "wake",
+        "hibernate",
         "command",
         "backup",
         "restore",
@@ -116,6 +118,10 @@ def main():
         print(network.update() or "Up to date")
         return
     n = args.name
+    if a in ("wake", "hibernate"):
+        from . import lobby
+
+        return getattr(lobby, a)(n)
     if a == "server-exit":
         import os
         from . import events

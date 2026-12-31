@@ -192,6 +192,6 @@ def show_monitor(desktop):
     w = desktop.monitor_window
     desktop.tiles["activity"].setProperty("active", True)
     desktop.tiles["activity"].update()
-    w.showNormal() if w.isMinimized() else w.show()
-    w.raise_()
-    w.activateWindow()
+    from .windows import present
+
+    present(w)
