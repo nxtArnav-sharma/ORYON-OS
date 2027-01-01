@@ -102,8 +102,33 @@ struct Service {
     package: PathBuf,
     last: Mutex<Option<Instant>>,
     active: AtomicUsize,
+    sessions: AtomicUsize,
+    joins: AtomicUsize,
     backend: u16,
 }
+struct Session<'a>(&'a AtomicUsize);
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct Idle {
+    since: Option<Instant>,
+    joins: usize,
+}
+impl Idle {
+    fn due(&mut self, now: Instant, limit: Duration, empty: bool, joins: usize) -> bool {
+        if !empty || self.joins != joins {
+            self.joins = joins;
+            self.since = None;
+            return false;
+        }
+        now.duration_since(*self.since.get_or_insert(now)) >= limit
+    }
+}
+
 impl Service {
     fn action(&self, action: &str) -> Result<()> {
         let result = Command::new(&self.python)
@@ -192,6 +217,10 @@ impl Service {
         };
         if status.is_some() && state != 1 {
             if let Ok(mut j) = self.connect() {
+                // A status refresh must never keep an empty server awake.
+                self.sessions.fetch_add(1, SeqCst);
+                let _session = Session(&self.sessions);
+                self.joins.fetch_add(1, SeqCst);
                 // A backend that is ready gets the original handshake including loader extensions.
                 timeout(&j, 180)?;
                 timeout(&s, 180)?;
@@ -240,12 +269,33 @@ impl Service {
             return Ok(());
         }
         let name = login(&next, protocol)?;
-        let allowed = self.cfg["names"].as_array().is_some_and(|v| {
-            v.is_empty()
-                || v.iter()
-                    .any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        let names = if self.cfg["private"] == true {
+            &self.cfg["private_names"]
+        } else {
+            &self.cfg["names"]
+        };
+        let allowed = names.as_array().is_some_and(|v| {
+            (v.is_empty() && self.cfg["private"] != true)
+                || v.iter().any(|n| {
+                    n.as_str().is_some_and(|n| {
+                        if self.cfg["private"] == true {
+                            n == name
+                        } else {
+                            n.eq_ignore_ascii_case(name)
+                        }
+                    })
+                })
         });
-        if maintenance || self.cfg["wake"] != true || !allowed {
+        if !maintenance && running {
+            return reply(&mut s, &self.cfg["starting"]);
+        }
+        if !maintenance && self.cfg["wake"] == true && !allowed {
+            return reply(
+                &mut s,
+                &json!({"text":"This name cannot start the server."}),
+            );
+        }
+        if maintenance || self.cfg["wake"] != true {
             return reply(
                 &mut s,
                 &self.cfg[if maintenance {
@@ -254,9 +304,6 @@ impl Service {
                     "offline"
                 }],
             );
-        }
-        if running {
-            return reply(&mut s, &self.cfg["starting"]);
         }
         let wake = {
             let mut last = self.last.lock().unwrap();
@@ -286,17 +333,20 @@ impl Service {
 }
 pub fn run(root: &Path, python: &Path, package: &Path) -> Result<()> {
     let cfg: Value = serde_json::from_slice(&fs::read(root.join("gateway.json"))?)?;
-    if cfg["enabled"] != true {
+    let enabled = cfg["enabled"] == true;
+    let sleep = cfg["idle"].as_u64().unwrap_or(0).min(1440) * 60;
+    if !enabled && (cfg["standalone_idle"] != true || sleep == 0) {
         return Err("Disabled".into());
     }
     let port = u16::try_from(cfg["port"].as_u64().ok_or("No port")?)?;
     let game: Value = serde_json::from_slice(&fs::read(root.join("instance.json"))?)?;
     let backend = u16::try_from(game["port"].as_u64().ok_or("No server port")?)?;
-    if port < 1024 || backend < 1024 || port == backend {
+    if backend < 1024 || (enabled && (port < 1024 || port == backend)) {
         return Err("Invalid ports".into());
     }
-    let sock = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    let sleep = cfg["idle"].as_u64().unwrap_or(0).min(1440) * 60;
+    let sock = enabled
+        .then(|| TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+        .transpose()?;
     let service = Arc::new(Service {
         cfg,
         root: root.into(),
@@ -304,25 +354,34 @@ pub fn run(root: &Path, python: &Path, package: &Path) -> Result<()> {
         package: package.into(),
         last: Mutex::new(None),
         active: AtomicUsize::new(0),
+        sessions: AtomicUsize::new(0),
+        joins: AtomicUsize::new(0),
         backend,
     });
     if sleep > 0 {
         let srv = service.clone();
-        thread::spawn(move || {
-            let mut since = Instant::now();
+        let watch = move || {
+            let mut idle = Idle::default();
             loop {
                 thread::sleep(Duration::from_secs(15));
-                if srv.active.load(SeqCst) > 0 || !srv.idle().unwrap_or(false) {
-                    since = Instant::now();
-                    continue;
-                }
-                if since.elapsed().as_secs() >= sleep && srv.active.load(SeqCst) == 0 {
+                let joins = srv.joins.load(SeqCst);
+                let empty = srv.sessions.load(SeqCst) == 0 && srv.idle().unwrap_or(false);
+                if idle.due(Instant::now(), Duration::from_secs(sleep), empty, joins)
+                    && srv.sessions.load(SeqCst) == 0
+                    && srv.joins.load(SeqCst) == joins
+                {
                     let _ = srv.action("hibernate");
-                    since = Instant::now()
+                    idle = Idle::default();
                 }
             }
-        });
+        };
+        if !enabled {
+            watch();
+            return Ok(());
+        }
+        thread::spawn(watch);
     }
+    let sock = sock.ok_or("Missing listener")?;
     for conn in sock.incoming().flatten() {
         if service.active.load(SeqCst) >= 96 {
             continue;
@@ -344,6 +403,18 @@ pub fn run(root: &Path, python: &Path, package: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_requires_a_full_verified_interval() {
+        let mut timer = Idle::default();
+        let t = Instant::now();
+        let d = Duration::from_secs(60);
+        assert!(!timer.due(t, d, true, 0));
+        assert!(!timer.due(t + d, d, false, 0));
+        assert!(!timer.due(t + d * 2, d, true, 0));
+        assert!(!timer.due(t + d * 3, d, true, 1));
+        assert!(!timer.due(t + d * 4, d, true, 1));
+        assert!(timer.due(t + d * 5, d, true, 1));
+    }
     #[test]
     fn parse_packets() {
         for i in [0, 1, 127, 128, 255, 767, 65535, u32::MAX] {

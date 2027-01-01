@@ -1,3 +1,3 @@
 """ORYON OS — local Minecraft hosting."""
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"

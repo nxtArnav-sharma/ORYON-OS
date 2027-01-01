@@ -51,6 +51,8 @@ def values(name):
     cfg = c.config(name)
     result = dict(
         enabled=False,
+        private=False,
+        standalone_idle=False,
         port=next((i for i in range(25566, 65536) if i != cfg["port"]), 25564),
         wake=False,
         mode="normal",
@@ -121,10 +123,49 @@ def launch(name):
     c.check(running(name), "Lobby failed to start. Check the port and user service.")
 
 
+def needed(data):
+    return bool(
+        data.get("enabled") or (data.get("standalone_idle") and data.get("idle", 0) > 0)
+    )
+
+
+def private_names(name, data, props):
+    """Name filtering is a resource limit, not proof of identity."""
+    if props.get("online-mode", "true") == "true":
+        return []
+    c.check(
+        data.get("private")
+        and props.get("online-mode") == "false"
+        and props.get("white-list") == "true"
+        and props.get("server-ip") == "127.0.0.1",
+        "For Cracked servers, select Private lobby and enable Whitelist. Keep the server on localhost.",
+    )
+    path = c.path(name) / "game/whitelist.json"
+    c.check(
+        path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024**2,
+        "Add players to the whitelist before enabling a private lobby.",
+    )
+    players = json.loads(path.read_bytes())
+    c.check(isinstance(players, list), "Invalid whitelist.")
+    allowed = {
+        x["name"]
+        for x in players
+        if isinstance(x, dict)
+        and isinstance(x.get("name"), str)
+        and re.fullmatch(r"[A-Za-z0-9_]{1,16}", x["name"])
+    }
+    requested = set(data["names"]) or allowed
+    c.check(
+        requested and requested <= allowed,
+        "Use exact, whitelisted names for private startup.",
+    )
+    return sorted(requested)
+
+
 def restore():
     for name in c.names():
         try:
-            if values(name)["enabled"] and not running(name):
+            if needed(values(name)) and not running(name):
                 launch(name)
         except Exception as e:
             print("Lobby", name, e, file=sys.stderr)
@@ -150,6 +191,17 @@ def validate(name, data):
         and (":" not in domain or 1 <= int(domain.rsplit(":", 1)[1]) <= 65535),
         "Enter a hostname with an optional port.",
     )
+    if needed(data):
+        from .options import properties, read
+
+        props = properties(read(name))
+        c.check(
+            props.get("enable-status", "true") == "true",
+            "Enable status responses for Join to Start or automatic hibernation.",
+        )
+        if data["enabled"]:
+            data["private_names"] = private_names(name, data, props)
+            data["private"] = bool(data["private_names"])
     if data["enabled"]:
         for n in c.names():
             c.check(
@@ -185,20 +237,20 @@ def apply(name, data):
     file = c.path(name) / "gateway.json"
     old = file.read_text() if file.is_file() else None
     previous = json.loads(old) if old else {}
-    if not data["enabled"] and not previous.get("enabled"):
+    if not needed(data) and not needed(previous):
         updates.atomic(file, json.dumps(data))
         return
     stop(name)
     try:
         updates.atomic(file, json.dumps(data))
-        if data["enabled"]:
+        if needed(data):
             launch(name)
     except Exception:
         if old is not None:
             updates.atomic(file, old)
         else:
             file.unlink(missing_ok=True)
-        if previous.get("enabled"):
+        if needed(previous):
             launch(name)
         raise
 
@@ -211,9 +263,11 @@ def wake(name):
     )
     from .options import properties, read
 
+    props = properties(read(name))
+    current = private_names(name, cfg, props)
     c.check(
-        properties(read(name)).get("online-mode", "true") == "true",
-        "Authentication must be enabled for automatic startup.",
+        current == cfg.get("private_names", []),
+        "Whitelist or authentication changed. Save Options again.",
     )
     if c.state(name) not in ("Running", "Starting"):
         c._start(name)
@@ -222,7 +276,7 @@ def wake(name):
 @c.exclusive
 def hibernate(name):
     cfg = values(name)
-    c.check(cfg["enabled"] and cfg["idle"] > 0, "Idle stop disabled.")
+    c.check(needed(cfg) and cfg["idle"] > 0, "Idle stop disabled.")
     if c.state(name) != "Running":
         return
     log = c.path(name) / "console.log"
@@ -235,10 +289,24 @@ def hibernate(name):
             data = f.read(65536).decode(errors="replace")
         # Never stop on unknown/localised output or a chat message containing this text.
         if re.search(
-            r"(?m)Server thread/INFO\](?: \[[^\n]*?\])?: There are 0 of a max of \d+ players online",
+            r"(?m)^(?:\[[^\]\n]*\] )?\[Server thread/INFO\](?: \[[^\n]*?\])?: There are 0 of a max of \d+ players online",
             data,
         ):
-            if " joined the game" not in data:
+            # Give a concurrent join time to appear, then confirm over the
+            # independent status channel. Unknown counts always cancel the stop.
+            from .hosting import players
+
+            time.sleep(1)
+            if players(c.config(name)["port"]) != 0:
+                return
+            with log.open("rb") as f:
+                f.seek(pos)
+                recent = f.read(65537)
+            if (
+                len(recent) <= 65536
+                and b" joined the game" not in recent
+                and b"logged in with entity id" not in recent
+            ):
                 c.stop_wait(name)
             return
 

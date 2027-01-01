@@ -160,6 +160,7 @@ class SettingsTests(unittest.TestCase):
             identity.register(data, name, "ORYON OS", "gui", tile)
             self.assertEqual(entry.read_text(), "custom")
 
+    @patch.dict(os.environ, ORYON_SHELL="")
     def test_desktop_routes_preserve_hidden_manager(self):
         from oryon.desktop import Window
 

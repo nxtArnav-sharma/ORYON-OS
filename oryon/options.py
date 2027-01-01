@@ -178,15 +178,6 @@ def save(name, before, changes, data, icon, port, timezone, args, display):
         if k == "resource-pack-sha1" and v:
             c.check(re.fullmatch("[a-fA-F0-9]{40}", v), "Invalid resource pack SHA-1.")
     merged = prev | changes
-    if data["enabled"]:
-        c.check(
-            merged.get("enable-status", "true") == "true",
-            "Enable status responses before using the lobby.",
-        )
-        c.check(
-            merged.get("online-mode", "true") == "true",
-            "The lobby requires online authentication.",
-        )
     if merged.get("online-mode") == "false":
         changes["server-ip"] = "127.0.0.1"
     file = root / "game/server.properties"
@@ -216,9 +207,42 @@ def save(name, before, changes, data, icon, port, timezone, args, display):
         raise
 
 
+LABELS = {
+    "max-players": "Slots",
+    "gamemode": "Gamemode",
+    "white-list": "Whitelist",
+    "online-mode": "Cracked",
+    "pvp": "PVP",
+    "enable-command-block": "Command blocks",
+    "allow-flight": "Fly",
+    "spawn-animals": "Animals",
+    "spawn-monsters": "Monsters",
+    "spawn-npcs": "NPCs",
+    "allow-nether": "Nether",
+    "enforce-whitelist": "Enforce whitelist",
+    "player-idle-timeout": "Kick idle players after (minutes)",
+}
+GENERAL = (
+    "max-players",
+    "gamemode",
+    "difficulty",
+    "white-list",
+    "online-mode",
+    "pvp",
+    "enable-command-block",
+    "allow-flight",
+    "spawn-animals",
+    "spawn-monsters",
+    "spawn-npcs",
+    "allow-nether",
+    "force-gamemode",
+    "spawn-protection",
+)
+
+
 def panel(w, layout, n, info, confirm):
     from .desktop import combo, btn, row, number, label
-    from PySide6.QtCore import Qt, QBuffer, QIODevice
+    from PySide6.QtCore import Qt, QBuffer, QIODevice, QObject, QEvent
     from PySide6.QtGui import QPixmap, QImageReader, QColor
     from PySide6.QtWidgets import (
         QApplication,
@@ -226,7 +250,9 @@ def panel(w, layout, n, info, confirm):
         QCheckBox,
         QLineEdit,
         QPlainTextEdit,
-        QWidget,
+        QTabBar,
+        QComboBox,
+        QSpinBox,
         QFileDialog,
         QLabel,
         QStackedWidget,
@@ -238,38 +264,35 @@ def panel(w, layout, n, info, confirm):
     cfg = c.config(n)
     before = read(n)
     original = properties(before)
-    section = combo(
-        [
-            "Appearance & messages",
-            "Join to start",
-            "Gameplay",
-            "World & performance",
-            "Resource pack",
-            "Advanced properties",
-            "Runtime & network",
-        ]
-    )
-    layout.addLayout(row(section, None, btn("Edit file…", lambda: w.edit(n))))
-    stack = QStackedWidget()
-    stack.setStyleSheet(
-        "QCheckBox::indicator {width:16px;height:16px;border:1px solid #9195aa;border-radius:4px;background:#252639;} QCheckBox::indicator:checked {background:#6055d9;border:2px solid #bdb8ff;}"
-    )
-    layout.addWidget(stack)
+    from .visual import frame
 
-    def page():
-        card = QWidget()
-        form = QFormLayout(card)
+    actions = row(
+        label("Options", "section"),
+        None,
+        btn("Edit file…", lambda: w.edit(n)),
+        btn("Save changes", lambda: apply(), "primary"),
+    )
+    layout.addLayout(actions)
+    cards = {}
+
+    def page(heading):
+        card, box = frame(vertical=True, pad=18, gap=12)
+        card.setStyleSheet(
+            "QCheckBox::indicator {width:18px;height:18px;border:1px solid #9298ac;border-radius:5px;background:#1c1d26;}"
+            "QCheckBox::indicator:checked {background:#857cff;border:3px solid #d4cfff;}"
+            "QCheckBox:focus {border:1px solid #938bff;}"
+        )
+        wide = label(heading, "section")
+        box.addWidget(wide)
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        stack.addWidget(card)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        box.addLayout(form)
+        cards[heading] = card
         return form
 
-    def switch(i):
-        stack.setCurrentIndex(i)
-        height = stack.currentWidget().sizeHint().height()
-        stack.setFixedHeight(height + 14)
-
-    section.currentIndexChanged.connect(switch)
-    form = page()
+    form = page("MOTD & server icon")
     title = QLineEdit(cfg.get("display", n))
     form.addRow("Server display name", title)
     img = QLabel()
@@ -320,7 +343,12 @@ def panel(w, layout, n, info, confirm):
             None,
         )
     )
-    mode = combo(["Online MOTD", "Offline MOTD", "Starting MOTD", "Maintenance MOTD"])
+    mode = QTabBar()
+    for msg in ("Online", "Offline", "Starting", "Maintenance"):
+        mode.addTab(msg)
+    mode.setStyleSheet(
+        "QTabBar::tab {padding:8px 10px;background:#363846;} QTabBar::tab:selected {background:#5751cd;}"
+    )
     messages = QStackedWidget()
     messages.setFixedHeight(78)
     fields = {}
@@ -364,7 +392,7 @@ def panel(w, layout, n, info, confirm):
         editor.textChanged.connect(preview_text)
     defaults["online"] = fields["online"].toPlainText()
     title.textChanged.connect(preview_text)
-    mode.currentIndexChanged.connect(messages.setCurrentIndex)
+    mode.currentChanged.connect(messages.setCurrentIndex)
     messages.currentChanged.connect(preview_text)
     form.addRow(mode)
     form.addRow(messages)
@@ -418,7 +446,7 @@ def panel(w, layout, n, info, confirm):
     )
     preview.setTextFormat(Qt.RichText)
     preview_text()
-    form = page()
+    form = page("Join to Start")
 
     def check(title, flag):
         b = QCheckBox(title)
@@ -426,27 +454,45 @@ def panel(w, layout, n, info, confirm):
         form.addRow(b)
         return b
 
-    enabled = check("Enable local lobby for Playit", data["enabled"])
+    enabled = check("Enable lobby", data["enabled"])
+    form.addRow(
+        label(
+            "Connect to the lobby port to wake the server. Refreshing the server list only shows its status.",
+            "hint",
+        )
+    )
     front = number(data["port"], 1024, 65535)
     form.addRow("Lobby port", front)
-    wake = check("Start on a login attempt", data["wake"])
+    wake = check("Start when a player joins", data["wake"])
+    private = check("Private lobby for Cracked servers", data["private"])
+    form.addRow(
+        label(
+            "Use a private network only. Whitelisted names can be impersonated. Never expose a Cracked server through a public tunnel.",
+            "hint",
+        )
+    )
     maintenance = check(
         "Maintenance mode · decline lobby joins", data["mode"] == "maintenance"
     )
     allowed = QLineEdit(", ".join(data["names"]))
-    allowed.setPlaceholderText("Optional, comma-separated")
+    allowed.setPlaceholderText(
+        "Comma-separated names • blank uses the full whitelist in private mode"
+    )
     form.addRow("Wake names", allowed)
     cooldown = number(data["cooldown"], 10, 3600)
-    idle = number(data["idle"], 0, 1440)
+
     form.addRow("Cooldown (seconds)", cooldown)
-    form.addRow("Hibernate after empty minutes (0 = off)", idle)
+
     domain = QLineEdit(data.get("domain", ""))
-    form.addRow("Public address or custom domain", domain)
+    form.addRow("Server address", domain)
     form.addRow(
         label(
-            "Point the Playit TCP tunnel at 127.0.0.1 and the lobby port. Configure DNS separately. Players reconnect after startup. Names are unauthenticated wake hints. Keep Java authentication and whitelist enabled. Proxied connections share a local IP. Direct Java connections bypass the lobby.",
+            "Reconnect once startup finishes. Only use Playit with authenticated accounts. Changing wake names does not change who can play.",
             "hint",
         )
+    )
+    playit_button = btn(
+        "Playit dashboard", lambda: w.browser("https://playit.gg/account/tunnels")
     )
     form.addRow(
         row(
@@ -456,10 +502,22 @@ def panel(w, layout, n, info, confirm):
                     "127.0.0.1:" + str(front.value())
                 ),
             ),
-            btn(
-                "Playit dashboard",
-                lambda: w.browser("https://playit.gg/account/tunnels"),
-            ),
+            playit_button,
+        )
+    )
+    form = page("Automatic hibernation")
+    hibernate = check(
+        "Save and stop the server when empty", bool(lobby.needed(data) and data["idle"])
+    )
+    idle = number(data["idle"] or 15, 1, 1440)
+    idle.setEnabled(hibernate.isChecked())
+    hibernate.toggled.connect(idle.setEnabled)
+    idle.setAccessibleName("Empty minutes")
+    form.addRow("Empty minutes", idle)
+    form.addRow(
+        label(
+            "Works with or without the lobby. A player joining resets the timer. If the player count is unavailable, the server stays on.",
+            "hint",
         )
     )
     controls = {}
@@ -475,23 +533,50 @@ def panel(w, layout, n, info, confirm):
             get = lambda: str(widget.value())
         elif set(spec) == {"true", "false"}:
             widget = QCheckBox()
-            widget.setChecked(value == "true")
-            get = lambda: str(widget.isChecked()).lower()
+            inverted = key == "online-mode"
+            widget.setChecked((value == "true") != inverted)
+            widget.setText("On" if widget.isChecked() else "Off")
+            widget.toggled.connect(
+                lambda on, box=widget: box.setText("On" if on else "Off")
+            )
+            get = lambda: str(widget.isChecked() != inverted).lower()
         else:
             widget = combo(spec)
             widget.setCurrentText(value)
             get = widget.currentText
         widget.setToolTip(key)
-        widget.setAccessibleName(key)
-        form.addRow(key.replace("-", " ").capitalize(), widget)
+        caption = LABELS.get(key, key.replace("-", " ").capitalize())
+        widget.setAccessibleName(caption)
+        form.addRow(caption, widget)
         controls[key] = (get, get())
+        return widget
 
-    for keys in (list(c.OPTIONS)[:12], list(c.OPTIONS)[12:]):
-        form = page()
-        for key in keys:
-            if key != "require-resource-pack":
-                add(key, c.OPTIONS[key])
-    form = page()
+    form = page("General options")
+    for key in GENERAL:
+        widget = add(key, ("true", "false") if key == "online-mode" else c.OPTIONS[key])
+        if key == "online-mode":
+            cracked = widget
+            form.addRow(
+                label(
+                    "Cracked turns off account verification. Changing it can switch player inventories. Use a private network.",
+                    "hint",
+                )
+            )
+
+    def network_controls():
+        private.setEnabled(cracked.isChecked() and enabled.isChecked())
+        playit_button.setEnabled(not cracked.isChecked())
+        for item in (wake, maintenance, allowed, cooldown, front, domain):
+            item.setEnabled(enabled.isChecked())
+
+    cracked.toggled.connect(network_controls)
+    enabled.toggled.connect(network_controls)
+    network_controls()
+    form = page("World & performance")
+    for key, spec in c.OPTIONS.items():
+        if key not in GENERAL and key != "require-resource-pack":
+            add(key, spec)
+    form = page("Resource pack")
     add("require-resource-pack", c.OPTIONS["require-resource-pack"])
 
     def line(k, title):
@@ -530,30 +615,49 @@ def panel(w, layout, n, info, confirm):
             "hint",
         )
     )
-    form = page()
+    form = page("Advanced properties")
     for key in EXTRA:
         add(key, (DEFAULTS[key], "false" if DEFAULTS[key] == "true" else "true"))
     for key, spec in NUMBERS.items():
         add(key, spec)
     for k in STRINGS[7:]:
         line(k, k.replace("-", " ").capitalize())
-    form = page()
-    add("online-mode", ("true", "false"))
-    form.addRow(
-        label(
-            "Online mode verifies player identities. Turning it off binds Java to localhost and requires the lobby to be disabled. Do not forward an unauthenticated server.",
-            "hint",
-        )
-    )
+    form = page("Java & network")
     port = number(cfg["port"], 1024, 65535)
     form.addRow("Java port", port)
     timezone = QLineEdit(cfg.get("timezone", ""))
     timezone.setPlaceholderText("System default or Asia/Kolkata")
-    form.addRow("Server time zone", timezone)
+    form.addRow("Timezone", timezone)
     args = QLineEdit(cfg.get("jvm", ""))
     args.setPlaceholderText("-XX:MaxGCPauseMillis=150 -XX:+UseStringDeduplication")
     form.addRow("Extra JVM flags", args)
     form.addRow(btn("Java, memory and CPU settings", lambda: w.showpage("Hosting")))
+
+    class ScrollGuard(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Wheel and not obj.hasFocus():
+                event.ignore()
+                return True
+            return False
+
+    guard = ScrollGuard(cards["General options"])
+    for card in cards.values():
+        for kind in (QComboBox, QSpinBox, QTabBar):
+            for control in card.findChildren(kind):
+                control.setFocusPolicy(Qt.StrongFocus)
+                control.installEventFilter(guard)
+
+    for section in (
+        "General options",
+        "Join to Start",
+        "Automatic hibernation",
+        "MOTD & server icon",
+        "World & performance",
+        "Resource pack",
+        "Java & network",
+        "Advanced properties",
+    ):
+        layout.addWidget(cards[section])
 
     def apply():
         changes = {k: get() for k, (get, old) in controls.items() if get() != old}
@@ -570,12 +674,14 @@ def panel(w, layout, n, info, confirm):
         data.update(
             enabled=enabled.isChecked(),
             wake=wake.isChecked(),
+            private=private.isChecked() and private.isEnabled(),
+            standalone_idle=hibernate.isChecked(),
             mode="maintenance" if maintenance.isChecked() else "normal",
             port=front.value(),
             domain=domain.text().strip(),
             names=[x.strip() for x in allowed.text().split(",") if x.strip()],
             cooldown=cooldown.value(),
-            idle=idle.value(),
+            idle=idle.value() if hibernate.isChecked() else 0,
         )
         params = (
             n,
@@ -603,4 +709,3 @@ def panel(w, layout, n, info, confirm):
             btn("Save changes", apply, "primary"),
         )
     )
-    switch(0)

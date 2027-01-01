@@ -95,6 +95,8 @@ class Window(ManagerTools, Shell):
         super().__init__()
         self.setAcceptDrops(True)
         self.window.setAcceptDrops(True)
+        self.transitions = {}
+        self.power_controls = {}
         self.job = self.log_proc = None
         self.view = self.current = ""
         self.busy = QProgressBar(self.window)
@@ -263,6 +265,8 @@ class Window(ManagerTools, Shell):
         self.success = None
         self.job = None
         if error:
+            if self.view in ("Overview", "Servers"):
+                self.showpage(self.view)
             QMessageBox.warning(self, "ORYON", error)
         elif callback:
             callback(value)
@@ -472,19 +476,17 @@ class Window(ManagerTools, Shell):
         if self.job or not self.window.isVisible() or not self.isEnabled():
             return
         if self.view == "Server" and self.current:
-            if not self.stream_active():
+            if self.current in self.transitions or not self.stream_active():
                 self.sync_controls()
-        if (
-            self.view in ("Overview", "Servers")
-            and time.monotonic() - self.list_refresh > 6
-        ):
-            self.list_refresh = time.monotonic()
-            if c.names() != list(self.card_states):
-                self.reload()
-            elif not self.stream_active() and self.card_states != c.states(
-                list(self.card_states)
-            ):
-                self.showpage(self.view)
+        if self.view in ("Overview", "Servers"):
+            due = time.monotonic() - self.list_refresh > 6
+            if due:
+                self.list_refresh = time.monotonic()
+                if c.names() != list(self.card_states):
+                    self.reload()
+                    return
+            if self.transitions or (due and not self.stream_active()):
+                self.server_changes(c.states(list(self.card_states)))
         if (
             self.view == "Console"
             and self.isEnabled()
@@ -503,18 +505,24 @@ class Window(ManagerTools, Shell):
             return
         if self.view == "Server" and self.current:
             self.sync_controls(states.get(self.current, "Stopped"))
-        elif self.view in ("Overview", "Servers") and self.card_states != states:
+        elif self.view in ("Overview", "Servers"):
             if list(self.card_states) != list(states):
                 self.reload()
             else:
-                self.showpage(self.view)
+                for name, state in states.items():
+                    if state != self.card_states[name] or name in self.transitions:
+                        self.power_controls[name](state)
+                self.card_states = dict(states)
 
     def server_list(self, layout):
         from . import server_actions
 
         self.list_refresh = time.monotonic()
         self.card_states = {}
-        if not c.names():
+        self.power_controls.clear()
+        names = c.names()
+        self.transitions = {n: v for n, v in self.transitions.items() if n in names}
+        if not names:
             card, box = frame(vertical=True, pad=14, gap=11)
             box.addWidget(Landscape(height=114))
             box.addWidget(label("Your first world starts here.", "section"))
@@ -526,8 +534,11 @@ class Window(ManagerTools, Shell):
             )
             layout.addWidget(card)
             return
-        names = c.names()
-        if self.stream_active() and set(self.server_indicator.states) == set(names):
+        if (
+            not self.transitions
+            and self.stream_active()
+            and set(self.server_indicator.states) == set(names)
+        ):
             states = self.server_indicator.states
         else:
             states = c.states(names)
@@ -546,9 +557,11 @@ class Window(ManagerTools, Shell):
                     "hint",
                 )
             )
-            col.addWidget(label("●  " + state, "ok" if state == "Running" else "muted"))
+            status = label("", "muted")
+            col.addWidget(status)
             box.addLayout(col, 1)
-            box.addWidget(server_actions.shortcuts(self, name))
+            server_actions.shortcuts(self, name, card)
+            box.addWidget(server_actions.power(self, name, state, status))
             box.addWidget(btn("Manage", lambda s=name: self.reload(s), "primary"))
             layout.addWidget(card)
 
@@ -862,6 +875,8 @@ class Window(ManagerTools, Shell):
         if key in system.SECTIONS:
             return self.open_settings(key)
         self.stop_log()
+        if key not in ("Overview", "Servers"):
+            self.power_controls.clear()
         self.view = key
         n = self.current = self.select.currentText()
         detail = key in ("Server", "Console", "Options", "Players", "Files", "Hosting")
@@ -1213,29 +1228,15 @@ class Window(ManagerTools, Shell):
                         btn("Accept EULA", agree),
                     )
                 )
-            start = btn("Start", lambda: self.work(lambda: c.start(n)), "primary")
-            stop = btn("Stop", lambda: self.work(lambda: c.command(n, "stop")))
-            restart = btn(
-                "Restart",
-                lambda: (
-                    self.work(lambda: c.restart(n))
-                    if confirm("Save the world, disconnect players and restart?")
-                    else None
-                ),
-            )
+            from . import server_actions
 
             def sync_controls(state=None):
-                state = state or c.state(n)
+                state = server_actions.phase(n, state or c.state(n), self.transitions)
                 service.setText("●   " + state)
                 service.setStyleSheet(
                     "color:"
                     + {"Running": "#60efaf", "Failed": "#ff9096"}.get(state, "#bec8e2")
                 )
-                start.setEnabled(
-                    installed and accepted and state in ("Stopped", "Failed")
-                )
-                stop.setEnabled(state == "Running")
-                restart.setEnabled(state == "Running" and installed and accepted)
 
             self.sync_controls = sync_controls
             sync_controls()
@@ -1246,9 +1247,7 @@ class Window(ManagerTools, Shell):
             layout.addWidget(sample)
             layout.addLayout(
                 row(
-                    start,
-                    stop,
-                    restart,
+                    btn("Duplicate…", lambda: self.copy_server(n)),
                     btn("Console", lambda: self.showpage("Console")),
                     btn(
                         "Open files",
@@ -1259,7 +1258,6 @@ class Window(ManagerTools, Shell):
             from . import maintenance
 
             maintenance.panel(self, layout, n, info, confirm)
-            from . import server_actions
 
             layout.addLayout(
                 row(

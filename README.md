@@ -1,6 +1,6 @@
 # ORYON OS
 
-ORYON is a lightweight Debian 13 desktop for x86-64 laptops. **[Desktop 0.9.12](P912.md)** adds Notepad, dock restore, per-server actions, verified deletion and recovery, and an optional Rust lobby for offline messages and join-to-start. Press **Ctrl+U**, select **Check GitHub releases**, choose **Update now** and restart the desktop.
+ORYON is a lightweight Debian 13 desktop for x86-64 laptops. **[Desktop 0.9.13](P913.md)** adds a single start/stop button per server, scrollable Options, improved Join to Start and optional automatic hibernation. Press **Ctrl+U**, select **Check GitHub releases**, choose **Update now** and restart the desktop.
 
 The Qt 6 desktop uses a bundled Rust engine for search, server planning, filesystem checks and device information. See the [upgrade guide and validation results](P9.md) before changing your Linux login name. Your login and boot settings stay as they are during the update.
 
